@@ -30,7 +30,25 @@ git clone <repository-url>
 cd SynScanControl
 ```
 
-### 2. OpenCV のセットアップ
+### 2. SVBONY SDK のセットアップ
+
+SVBONY SDK は別途ダウンロードして、`lib/` フォルダに配置する必要があります。
+
+**必要なファイル:**
+- `lib/x64/SVBCameraSDK.dll` - SVBONY カメラドライバ DLL
+- `lib/x64/SVBCameraSDK.lib` - インポートライブラリ
+
+**セットアップ方法:**
+
+1. [SVBONY 公式サイト](https://www.svbony.com/)から Windows SDK をダウンロード
+
+2. ダウンロードした SDK から以下のファイルを抽出：
+   - `SDK/lib/x64/SVBCameraSDK.dll`
+   - `SDK/lib/x64/SVBCameraSDK.lib`
+
+3. プロジェクトの `lib/x64/` フォルダに配置
+
+### 3. OpenCV のセットアップ
 
 OpenCV は `.gitignore` で除外されているため、ローカルで別途セットアップが必要です。
 
@@ -55,13 +73,13 @@ OpenCV は `.gitignore` で除外されているため、ローカルで別途�
    └── SynScanControl.sln
    ```
 
-### 3. Visual Studio でプロジェクトを開く
+### 4. Visual Studio でプロジェクトを開く
 
 ```bash
 SynScanControl.sln
 ```
 
-### 4. ビルド
+### 5. ビルド
 
 1. ソリューション構成を `Release|x64` に設定
 2. `Build > Build Solution` でビルド

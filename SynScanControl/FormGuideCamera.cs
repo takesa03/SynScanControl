@@ -184,6 +184,7 @@ namespace SynScanControl
                 : "未接続。「カメラ一覧更新」で接続中のカメラを探します（SharpCap が使用中のカメラは選ばないでください）。";
             if (role == VideoRole.Main) numFpsLimit.Value = 30;
             FillRecent();
+            DarkTheme.Apply(this);
             UpdateButtons();
             Shown += (s, e) => ShowProviders();
         }
@@ -352,12 +353,12 @@ namespace SynScanControl
             buttonDetectLog.Enabled = open;
             buttonDetectLog.Text = detLogPath != null ? "ログ停止" : "検出ログ…";
             foreach (Control c in new Control[] { numX, numY, numW, numH, numBin, buttonRoi, buttonRoiFull, numFpsLimit, checkSelectRoi, checkAim, buttonAimCenter })
-                c.Enabled = open;
+                DarkTheme.SetEnabled(c, open); // 数値欄は無効の代わりに読み取り専用（ダークモードで読めるように）
             // 映像源が対応していない制御項目は無効のままにする
-            numExposureMs.Enabled = open && supported.Contains(GcControl.ExposureUs);
-            numGain.Enabled = open && supported.Contains(GcControl.Gain);
-            numUsb.Enabled = open && supported.Contains(GcControl.UsbTraffic);
-            numSpeed.Enabled = open && supported.Contains(GcControl.PlaySpeed);
+            DarkTheme.SetEnabled(numExposureMs, open && supported.Contains(GcControl.ExposureUs));
+            DarkTheme.SetEnabled(numGain, open && supported.Contains(GcControl.Gain));
+            DarkTheme.SetEnabled(numUsb, open && supported.Contains(GcControl.UsbTraffic));
+            DarkTheme.SetEnabled(numSpeed, open && supported.Contains(GcControl.PlaySpeed));
         }
 
         // ---------------------------------------------------------------- 設定
@@ -1127,6 +1128,7 @@ namespace SynScanControl
             Controls.Add(note);
             Controls.Add(bottom);
             AcceptButton = buttonOk; CancelButton = buttonCancel;
+            DarkTheme.Apply(this);
 
             list.SelectedIndexChanged += (s, e) =>
             {
@@ -1186,6 +1188,7 @@ namespace SynScanControl
             Controls.Add(bottom);
             AcceptButton = ok;
             CancelButton = cancel;
+            DarkTheme.Apply(this);
         }
     }
 

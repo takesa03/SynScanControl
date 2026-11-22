@@ -51,6 +51,7 @@ namespace SynScanControl
             trackBarExposure.Value = int.Parse(Properties.Settings.Default.Exposure);
 
             AddGuideCameraButton();
+            DarkTheme.Apply(this);
         }
 
         // ---- Phase 1〜2: 映像入力画面（FormGuideCamera）を開くボタン。ガイド用とメイン用を別々に開ける ----
@@ -59,8 +60,10 @@ namespace SynScanControl
 
         private void AddGuideCameraButton()
         {
+            // textBoxSynScanInfo は下端に Anchor されているので、広げた分だけ縮めてボタンの場所を空ける
             int y = ClientSize.Height + 4;
-            ClientSize = new System.Drawing.Size(ClientSize.Width, ClientSize.Height + 36);
+            ClientSize = new System.Drawing.Size(Math.Max(ClientSize.Width, 510), ClientSize.Height + 36);
+            textBoxSynScanInfo.Height -= 36;
             var buttonGuide = new Button
             {
                 Text = "ガイド映像（新）…",
@@ -91,9 +94,12 @@ namespace SynScanControl
                 formAutoCenter.Show();
                 formAutoCenter.Activate();
             };
-            Controls.Add(buttonGuide);
-            Controls.Add(buttonMain);
-            Controls.Add(buttonAuto);
+            foreach (var b in new[] { buttonGuide, buttonMain, buttonAuto })
+            {
+                b.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+                Controls.Add(b);
+                b.BringToFront();
+            }
             FormClosed += (s, e) =>
             {
                 // 自動補正を先に止める（rate 0 を送る）
@@ -351,15 +357,15 @@ namespace SynScanControl
             try
             {
                 //接続中のハイライト表示
-                pictureBoxSynScan.BackColor = (T.Connected) ? SystemColors.Highlight : SystemColors.Control;
+                DarkTheme.SetStateBack(pictureBoxSynScan, T.Connected, DarkTheme.Select);
 
                 if (T.Connected)
                 {
                     //接続時のみ実行
                     //旋回表示
-                    buttonSlewing.BackColor = (T.Slewing) ? Color.Yellow : SystemColors.Control;
+                    DarkTheme.SetStateBack(buttonSlewing, T.Slewing, DarkTheme.AttentionBack);
                     //恒星追尾駆動
-                    buttonTracking.BackColor = (T.Tracking) ? Color.Yellow : SystemColors.Control;
+                    DarkTheme.SetStateBack(buttonTracking, T.Tracking, DarkTheme.AttentionBack);
 
                     //UTC
                     textBoxUTC.Text = T.UTCDate.ToString("yyyy/MM/dd HH:mm:ss");
@@ -372,9 +378,9 @@ namespace SynScanControl
                 else
                 {
                     //旋回表示
-                    buttonSlewing.BackColor = SystemColors.Control;
+                    DarkTheme.SetStateBack(buttonSlewing, false, DarkTheme.AttentionBack);
                     //恒星追尾駆動
-                    buttonTracking.BackColor = SystemColors.Control;
+                    DarkTheme.SetStateBack(buttonTracking, false, DarkTheme.AttentionBack);
                 }
 
                 //接続・非接続で実行
@@ -412,7 +418,7 @@ namespace SynScanControl
             {
                 labelSatelliteTracker.Text = text;
                 //接続中のハイライト表示
-                pictureBoxSatelliteTracker.BackColor = (!text.Equals("")) ? SystemColors.Highlight : SystemColors.Control;
+                DarkTheme.SetStateBack(pictureBoxSatelliteTracker, !text.Equals(""), DarkTheme.Select);
 
                 Application.DoEvents();
             }

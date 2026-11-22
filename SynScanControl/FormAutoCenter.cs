@@ -37,7 +37,7 @@ namespace SynScanControl
         private readonly Button buttonSim = new Button { Text = "模擬設定…", Width = 90, Height = 40 };
         private readonly Button buttonLog = new Button { Text = "ログ開始", Width = 90, Height = 40 };
 
-        private readonly Label labelStatus = new Label { Dock = DockStyle.Fill, Font = new Font("Consolas", 9.5f), Padding = new Padding(6) };
+        private readonly Label labelStatus = new BufferedLabel { Dock = DockStyle.Fill, Font = new Font("Consolas", 9.5f), Padding = new Padding(6) };
         private readonly Timer timer = new Timer { Interval = 200 };
 
         private readonly GuideController controller = new GuideController();
@@ -93,6 +93,8 @@ namespace SynScanControl
             KeyPreview = true;
             KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape && controller.Enabled) checkAuto.Checked = false; };
 
+            DoubleBuffered = true;
+            DarkTheme.Apply(this);
             LoadSettings();
             UpdateButtons();
             timer.Start();
@@ -258,17 +260,26 @@ namespace SynScanControl
             bool conn = mount != null;
             bool cal = controller.Calibrating, auto = controller.Enabled;
             comboOutput.Enabled = !conn;
-            textHost.Enabled = numPort.Enabled = !conn && !IsSim;
-            numButtonRate.Enabled = checkAltQuery.Enabled = !conn && IsButtons;
+            textHost.Enabled = !conn && !IsSim;
+            DarkTheme.SetEnabled(numPort, !conn && !IsSim);
+            DarkTheme.SetEnabled(numButtonRate, !conn && IsButtons);
+            checkAltQuery.Enabled = !conn && IsButtons;
             buttonConnect.Enabled = !conn;
             buttonDisconnect.Enabled = conn && !cal;
             buttonCalGuide.Enabled = buttonCalMain.Enabled = conn && !cal && !auto;
             buttonCalAbort.Enabled = cal;
             checkAuto.Enabled = conn && !cal;
             buttonSim.Enabled = !conn || !IsSim;
-            labelConn.Text = conn ? "接続中: " + mount.Name : "未接続";
-            checkAuto.Text = auto ? "自動センタリング ON" : "自動センタリング OFF";
-            checkAuto.BackColor = auto ? Color.LightGreen : SystemColors.Control;
+            SetText(labelConn, conn ? "接続中: " + mount.Name : "未接続");
+            SetText(checkAuto, auto ? "自動センタリング ON" : "自動センタリング OFF");
+            var back = auto ? DarkTheme.OnBack : DarkTheme.ButtonBack;
+            if (checkAuto.BackColor != back) checkAuto.BackColor = back;
+        }
+
+        /// <summary>200 ms ごとの更新で同じ文字列を入れ直すと再描画・再レイアウトでちらつくので、変わったときだけ入れる。</summary>
+        private static void SetText(Control c, string text)
+        {
+            if (c.Text != text) c.Text = text;
         }
 
         private void UpdateStatus()
@@ -284,19 +295,28 @@ namespace SynScanControl
             prevMode = st.Mode;
             UpdateButtons();
 
-            labelCalGuide.Text = controller.GuideCalibration != null ? controller.GuideCalibration.Describe() + controller.GuideCalibration.Note : "未校正";
-            labelCalMain.Text = controller.MainCalibration != null ? controller.MainCalibration.Describe() + controller.MainCalibration.Note : "未校正";
+            SetText(labelCalGuide, controller.GuideCalibration != null ? controller.GuideCalibration.Describe() + controller.GuideCalibration.Note : "未校正");
+            SetText(labelCalMain, controller.MainCalibration != null ? controller.MainCalibration.Describe() + controller.MainCalibration.Note : "未校正");
             if (controller.GuideCalibration != savedGuide || controller.MainCalibration != savedMain) SaveSettings();
             controller.FlushLog();
 
             var sb = new StringBuilder();
             sb.AppendFormat("モード  {0}  {1}\r\n", ModeName(st.Mode), st.Reason);
-            sb.AppendFormat("ガイド  {0}  誤差 ({1:+0.0;-0.0}, {2:+0.0;-0.0}) px{3}\r\n", st.GuideOk ? "OK  " : "--  ", st.GuideEx, st.GuideEy,
-                FormGuideCamera.Find(VideoRole.Guide) == null ? "  （画面なし）" : "");
-            sb.AppendFormat("メイン  {0}  誤差 ({1:+0.0;-0.0}, {2:+0.0;-0.0}) px  連続 OK {3}{4}\r\n", st.MainOk ? "OK  " : "--  ", st.MainEx, st.MainEy,
-                st.MainOkRun, FormGuideCamera.Find(VideoRole.Main) == null ? "  （画面なし）" : "");
-            sb.AppendFormat("指令    軸0 {0:+0.00000;-0.00000} deg/s  軸1 {1:+0.00000;-0.00000} deg/s\r\n", st.Cmd0, st.Cmd1);
-            sb.AppendFormat("積分    軸0 {0:+0.00000;-0.00000} deg/s  軸1 {1:+0.00000;-0.00000} deg/s（ISS のずれの速さの推定）\r\n", st.Int0, st.Int1);
+            AppendDetLine(sb, "ガイド", st.GuideDet, st.GuideRawHas, st.GuideRawEx, st.GuideRawEy,
+                controller.GuideCalibration, st.Enabled && st.GuideOk, VideoRole.Guide, "");
+            AppendDetLine(sb, "メイン", st.MainDet, st.MainRawHas, st.MainRawEx, st.MainRawEy,
+                controller.MainCalibration, st.Enabled && st.MainOk, VideoRole.Main, "  連続 OK " + st.MainOkRun);
+            if (st.Enabled)
+            {
+                sb.AppendFormat("指令    軸0 {0:+0.00000;-0.00000} deg/s  軸1 {1:+0.00000;-0.00000} deg/s\r\n", st.Cmd0, st.Cmd1);
+                sb.AppendFormat("積分    軸0 {0:+0.00000;-0.00000} deg/s  軸1 {1:+0.00000;-0.00000} deg/s（ISS のずれの速さの推定）\r\n", st.Int0, st.Int1);
+            }
+            else
+            {
+                // OFF の間は制御部が指令を送らない（OFF にしたとき rate 0 を送り済み）。前回の値は出さない
+                sb.AppendLine("指令    なし（自動補正 OFF）");
+                sb.AppendLine("積分    -（ON にすると 0 から始めます）");
+            }
             sb.AppendFormat("高度    {0}  方位軸の倍率 {1:0.000}\r\n", double.IsNaN(st.AltDeg) ? "-" : st.AltDeg.ToString("0.0") + "°", st.Col0Scale);
             sb.AppendFormat("通信    応答 {0:0.0} ms  連続失敗 {1}  更新 {2}\r\n", st.RttMs, st.CommFailures, st.Updates);
             var sim = mount as SimMount;
@@ -313,7 +333,17 @@ namespace SynScanControl
             sb.AppendLine();
             sb.AppendLine("手順: ガイド・メインの映像画面で ISS 検出を ON、ガイドは照準点を設定 → 接続 → 校正 → 自動センタリング ON。");
             sb.AppendLine("Esc で OFF。方向ボタンを押している間は自動補正を止めます。");
-            labelStatus.Text = sb.ToString();
+            SetText(labelStatus, sb.ToString());
+        }
+
+        /// <summary>検出の状態は校正の有無に関係なく出す。「補正に使用」は ON の間に制御部がその結果を使っているとき。</summary>
+        private static void AppendDetLine(StringBuilder sb, string name, string det, bool hasErr, double ex, double ey,
+            Calibration cal, bool used, VideoRole role, string extra)
+        {
+            if (FormGuideCamera.Find(role) == null) { sb.AppendFormat("{0}  （画面なし）\r\n", name); return; }
+            string err = hasErr ? string.Format("誤差 ({0:+0.0;-0.0}, {1:+0.0;-0.0}) px", ex, ey) : "誤差 -";
+            string use = used ? "補正に使用" : (cal == null || !cal.Valid ? "未校正" : "");
+            sb.AppendFormat("{0}  {1,-6}  {2}  {3}{4}\r\n", name, det ?? "-", err, use, extra);
         }
 
         private static string ModeName(AcMode m)
@@ -462,6 +492,7 @@ namespace SynScanControl
             Controls.Add(bottom);
             AcceptButton = ok;
             CancelButton = cancel;
+            DarkTheme.Apply(this);
         }
     }
 }

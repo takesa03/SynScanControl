@@ -233,6 +233,10 @@ namespace SynScanControl
         public double RttMs;
         public int CommFailures;
         public int MainOkRun;
+        // 校正の有無に関係なく、最後に受け取った検出結果（表示用）
+        public string GuideDet, MainDet;
+        public bool GuideRawHas, MainRawHas;
+        public double GuideRawEx, GuideRawEy, MainRawEx, MainRawEy;
         public string CalProgress;
         public long Updates;
     }
@@ -322,8 +326,27 @@ namespace SynScanControl
                 s.CalProgress = calProgress;
                 s.MainOkRun = mainOkRun;
                 if (mount != null) { s.RttMs = mount.LastRttMs; s.CommFailures = mount.ConsecutiveFailures; }
+                RawDetection(guide, out s.GuideDet, out s.GuideRawHas, out s.GuideRawEx, out s.GuideRawEy);
+                RawDetection(main, out s.MainDet, out s.MainRawHas, out s.MainRawEx, out s.MainRawEy);
                 return s;
             }
+        }
+
+        private static void RawDetection(Sample smp, out string det, out bool has, out double ex, out double ey)
+        {
+            has = false; ex = ey = 0;
+            if (!smp.Has) { det = "受信なし"; return; }
+            if ((Stopwatch.GetTimestamp() - smp.Ticks) * 1000.0 / Stopwatch.Frequency > 1000) { det = "途絶"; return; }
+            switch (smp.D.Status)
+            {
+                case GcDetStatus.Ok: det = "検出"; break;
+                case GcDetStatus.Low: det = "低信頼"; break;
+                default: det = "未検出"; return;
+            }
+            if (!smp.HasTarget) { det += "(目標なし)"; return; }
+            has = true;
+            ex = smp.D.fullX - smp.Tx;
+            ey = smp.D.fullY - smp.Ty;
         }
 
         // ---------------------------------------------------------------- 検出結果の受け取り（検出スレッド）

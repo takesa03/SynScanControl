@@ -116,6 +116,7 @@
     <Compile Include="MountCorrector.cs" />
     <Compile Include="SatelliteTrackerButtons.cs" />
     <Compile Include="GuideController.cs" />
+    <Compile Include="DarkTheme.cs" />
     <Compile Include="FormAutoCenter.cs">
       <SubType>Form</SubType>
     </Compile>

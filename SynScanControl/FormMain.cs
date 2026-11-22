@@ -49,6 +49,46 @@ namespace SynScanControl
 
             trackBarGain.Value = int.Parse(Properties.Settings.Default.Gain);
             trackBarExposure.Value = int.Parse(Properties.Settings.Default.Exposure);
+
+            AddGuideCameraButton();
+        }
+
+        // ---- Phase 1〜2: 映像入力画面（FormGuideCamera）を開くボタン。ガイド用とメイン用を別々に開ける ----
+        private FormGuideCamera formGuideVideo, formMainVideo;
+
+        private void AddGuideCameraButton()
+        {
+            int y = ClientSize.Height + 4;
+            ClientSize = new System.Drawing.Size(ClientSize.Width, ClientSize.Height + 36);
+            var buttonGuide = new Button
+            {
+                Text = "ガイド映像（新）…",
+                Location = new System.Drawing.Point(12, y),
+                Size = new System.Drawing.Size(150, 28),
+            };
+            var buttonMain = new Button
+            {
+                Text = "メイン映像（取り込み）…",
+                Location = new System.Drawing.Point(170, y),
+                Size = new System.Drawing.Size(170, 28),
+            };
+            buttonGuide.Click += (s, e) => ShowVideoForm(ref formGuideVideo, VideoRole.Guide);
+            buttonMain.Click += (s, e) => ShowVideoForm(ref formMainVideo, VideoRole.Main);
+            Controls.Add(buttonGuide);
+            Controls.Add(buttonMain);
+            FormClosed += (s, e) =>
+            {
+                if (formGuideVideo != null && !formGuideVideo.IsDisposed) formGuideVideo.Close();
+                if (formMainVideo != null && !formMainVideo.IsDisposed) formMainVideo.Close();
+                try { GuideCamera.Shutdown(); } catch (DllNotFoundException) { }
+            };
+        }
+
+        private static void ShowVideoForm(ref FormGuideCamera form, VideoRole role)
+        {
+            if (form == null || form.IsDisposed) form = new FormGuideCamera(role);
+            form.Show();
+            form.Activate();
         }
 
 

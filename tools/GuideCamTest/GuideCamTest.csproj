@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ガイドカメラ C API（SVBONYDLL.dll の gc_*）の試験コンソール。
+    先に SynScanControl.sln（x64）をビルドしておくこと。既定で SynScanControl\bin\Release の DLL を使う。
+      dotnet build tools\GuideCamTest -c Release
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RootNamespace>GuideCamTest</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\SynScanControl\GuideCameraDll.cs" Link="GuideCameraDll.cs" />
+  </ItemGroup>
+
+</Project>

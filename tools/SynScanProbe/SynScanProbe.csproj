@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    SynScan Pro (SynScan App Protocol, UDP 11881) の試験ツール。
+    本体の SynScanControl.sln (.NET Framework 4.7.2) とは独立してビルドする。
+      dotnet build tools\SynScanProbe -c Release
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RootNamespace>SynScanProbe</RootNamespace>
+  </PropertyGroup>
+
+</Project>

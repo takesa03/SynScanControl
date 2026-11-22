@@ -86,13 +86,17 @@ SynScanControl.sln
 3. 実行ファイルが生成されます：
    - `SynScanControl\bin\Release\SynScanControl.exe`
    - `SynScanControl\bin\Release\SVBONYDLL.dll`
+   - `SVBCameraSDK.dll` と `opencv_world460.dll` は、ビルド後イベントで同じフォルダへ自動コピーされます。
+
+機能の詳細と機能追加の手順は [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) と [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) を参照してください。
 
 ## プロジェクト構成
 
 ```
 SynScanControl/
 ├── SynScanControl/          # メインアプリ（C# WinForms）
-├── SVBONY_DLL/              # SVBONY SDK ラッパー（C++/CLI）
+├── SVBONY_DLL/              # SVBONY SDK ラッパー（ネイティブ C++ DLL、P/Invoke で呼び出し）
+├── docs/                    # 設計・開発ドキュメント
 ├── include/                 # ヘッダーファイル
 ├── lib/                      # ライブラリファイル
 ├── packages/                # NuGet パッケージ

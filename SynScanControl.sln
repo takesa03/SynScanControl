@@ -22,8 +22,8 @@ Global
 		{487F23C7-4DDA-4734-BCCD-48FF9FCF981A}.Release|x64.Build.0 = Release|x64
 		{85BF7E8C-E9B0-46A3-AFCE-D8701DB452AC}.Debug|x64.ActiveCfg = Debug|x64
 		{85BF7E8C-E9B0-46A3-AFCE-D8701DB452AC}.Debug|x64.Build.0 = Debug|x64
-		{85BF7E8C-E9B0-46A3-AFCE-D8701DB452AC}.Release|x64.ActiveCfg = Release|Any CPU
-		{85BF7E8C-E9B0-46A3-AFCE-D8701DB452AC}.Release|x64.Build.0 = Release|Any CPU
+		{85BF7E8C-E9B0-46A3-AFCE-D8701DB452AC}.Release|x64.ActiveCfg = Release|x64
+		{85BF7E8C-E9B0-46A3-AFCE-D8701DB452AC}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

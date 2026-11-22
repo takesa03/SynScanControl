@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -39,6 +39,14 @@ internal static class Program
           --save <file.pgm>   最後のフレームを PGM で保存（RAW のまま）
           --record <file.ser> 取得したフレームを SER に録画
           --play-speed <x>    SER 再生の速度（1 = 記録時の速さ）
+
+          GuideCamTest detect <ID> [オプション]   ISS の検出（Phase 3）
+          --mode point|extended  point = ガイド（点状・飽和）、extended = メイン（広がった像）。既定 point
+          --p name=value,...  検出設定の上書き（例 minArea=5,sigma=4,maxJump=60）
+          --aim x,y           照準点（全画面座標）。CSV に誤差を書く
+          --csv <file>        全フレームの検出結果を CSV に書き出す
+          --once 1            SER を先頭から最後まで 1 周だけ処理する（--play-speed 20 で速く回せる）
+          --seconds、--roi、--fps-limit、--play-speed は run と同じ
 
         注意: SharpCap が使用中のカメラは指定しないでください（メインカメラ Mars-C II など）。
         """;
@@ -86,6 +94,9 @@ internal static class Program
                 case "run":
                     if (pos.Count < 2) { Console.Error.WriteLine("run <カメラID>"); return 2; }
                     return Run(pos[1], opt);
+                case "detect":
+                    if (pos.Count < 2) { Console.Error.WriteLine("detect <ID>"); return 2; }
+                    return Detect(pos[1], opt);
                 case "stress":
                     if (pos.Count < 2) { Console.Error.WriteLine("stress <カメラID>"); return 2; }
                     return Stress(pos[1], D(opt, "--seconds", 5));
@@ -253,6 +264,10 @@ internal static class Program
                 if (hasExposure) cam.SetControl(GcControl.ExposureUs, 2000 + rnd.Next(20000));
                 cam.SetFpsLimit(rnd.Next(3) == 0 ? 0 : 20 + rnd.Next(60));
                 if (rnd.Next(10) == 0) { cam.Stop(); cam.Start(); }
+                // 検出（Phase 3）の切り替えと追跡のやり直しも混ぜる
+                int dm = rnd.Next(4);
+                if (dm < 3) cam.SetDetect(GuideCamera.DefaultDetectParams((GcDetectMode)dm));
+                else cam.ResetDetect();
                 Interlocked.Increment(ref changes);
                 Thread.Sleep(50 + rnd.Next(100));
             }
@@ -261,19 +276,146 @@ internal static class Program
         byte[] buf = null;
         long lastNo = 0;
         var sw = Stopwatch.StartNew();
+        long dets = 0, badDets = 0;
         while (sw.Elapsed.TotalSeconds < seconds)
         {
             if (!cam.GetFrame(ref buf, out var f, lastNo, 300)) continue;
             frames++;
             if (f.frameNo <= lastNo || f.bytes != f.width * f.height || f.width <= 0) bad++;
             lastNo = f.frameNo;
+            if (cam.GetDetection(out var d, f.frameNo - 1, 0))
+            {
+                dets++;
+                // 結果の座標はそのフレームの内側にあること（ROI 変更の前後で食い違わないこと）
+                if (d.frameNo < f.frameNo || (d.area > 0 && (d.x < 0 || d.y < 0 || d.x > d.frameWidth || d.y > d.frameHeight))) badDets++;
+            }
         }
         Volatile.Write(ref stop, true);
         changer.Join();
         var st = cam.GetStats();
         cam.Stop();
-        Console.WriteLine($"stress: 設定変更 {changes} 回、読出 {frames}、不正フレーム {bad}、取得エラー {st.errors}");
-        return bad == 0 && st.errors == 0 && frames > 0 ? 0 : 1;
+        Console.WriteLine($"stress: 設定変更 {changes} 回、読出 {frames}、不正フレーム {bad}、取得エラー {st.errors}、検出結果 {dets}（不正 {badDets}）");
+        return bad == 0 && badDets == 0 && st.errors == 0 && frames > 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// 取得スレッドでの検出（Phase 3）を動かし、1 秒ごとに検出の内訳と処理時間を表示する。
+    /// SER では --once で 1 周（先頭から最後まで）だけ処理して止める。--csv で全フレームの結果を書き出す。
+    /// </summary>
+    private static int Detect(string id, Dictionary<string, string> opt)
+    {
+        double seconds = D(opt, "--seconds", 10);
+        string modeText = opt.TryGetValue("--mode", out var m) ? m.ToLowerInvariant() : "point";
+        var mode = modeText switch
+        {
+            "point" or "guide" => GcDetectMode.Point,
+            "extended" or "main" => GcDetectMode.Extended,
+            _ => throw new ArgumentException("--mode point|extended"),
+        };
+        var p = GuideCamera.DefaultDetectParams(mode);
+        if (opt.TryGetValue("--p", out var ptext)) p = p.With(ptext);
+
+        using var cam = new GuideCamera(id);
+        if (opt.TryGetValue("--roi", out var roiText))
+        {
+            var r = roiText.Split(',').Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+            if (r.Length != 5) throw new ArgumentException("--roi x,y,w,h,bin");
+            cam.SetRoi(r[0], r[1], r[2], r[3], r[4]);
+        }
+        if (opt.ContainsKey("--fps-limit")) cam.SetFpsLimit(D(opt, "--fps-limit", 0));
+        if (opt.ContainsKey("--play-speed")) cam.SetControl(GcControl.PlaySpeed, D(opt, "--play-speed", 1));
+        long onceFrames = 0;
+        if (opt.ContainsKey("--once"))
+        {
+            if (!cam.IsSerFile) throw new ArgumentException("--once は SER のときだけ使えます");
+            onceFrames = SerFrameCount(id.Substring(4));
+            seconds = double.MaxValue;
+        }
+        double[] aim = null;
+        if (opt.TryGetValue("--aim", out var aimText))
+            aim = aimText.Split(',').Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+
+        cam.GetRoi(out int rx, out int ry, out int rw, out int rh, out int rb);
+        Console.WriteLine($"開いた: {id}  ROI {rx},{ry} {rw}x{rh} bin{rb}  方式 {mode}" + (onceFrames > 0 ? $"  1 周 {onceFrames} フレーム" : ""));
+        Console.WriteLine("検出設定: " + DescribeParams(p));
+
+        StreamWriter csv = null;
+        if (opt.TryGetValue("--csv", out var csvPath))
+        {
+            csv = new StreamWriter(csvPath, false, new System.Text.UTF8Encoding(true));
+            csv.WriteLine(GcDetection.CsvHeader);
+        }
+
+        cam.SetDetect(p);
+        var proc = Process.GetCurrentProcess();
+        var cpu0 = proc.TotalProcessorTime;
+        var sw = Stopwatch.StartNew();
+        cam.Start();
+
+        long lastNo = 0, missedResults = 0;
+        int[] cnt = new int[3], tot = new int[3];
+        var procTimes = new List<double>();
+        double secProcSum = 0, secProcMax = 0, secConf = 0; int secN = 0;
+        double nextReport = 1000;
+        GcDetection lastDet = default;
+        var cpuPrev = cpu0; double tPrev = 0;
+        while (sw.Elapsed.TotalSeconds < seconds)
+        {
+            if (cam.GetDetection(out var d, lastNo, 200))
+            {
+                if (onceFrames > 0 && d.frameNo > onceFrames) break;
+                if (lastNo > 0 && d.frameNo > lastNo + 1) missedResults += d.frameNo - lastNo - 1;
+                lastNo = d.frameNo;
+                lastDet = d;
+                int s = Math.Max(0, Math.Min(2, d.status));
+                cnt[s]++; tot[s]++;
+                procTimes.Add(d.procMs);
+                secProcSum += d.procMs; secProcMax = Math.Max(secProcMax, d.procMs); secN++;
+                if (d.Status == GcDetStatus.Ok) secConf += d.confidence;
+                csv?.WriteLine(d.ToCsv(aim?[0], aim?[1]));
+                if (onceFrames > 0 && d.frameNo >= onceFrames) break;
+            }
+            double t = sw.Elapsed.TotalMilliseconds;
+            if (t >= nextReport)
+            {
+                proc.Refresh();
+                var cpu = proc.TotalProcessorTime;
+                double cpuPct = (cpu - cpuPrev).TotalMilliseconds / (t - tPrev) / Environment.ProcessorCount * 100;
+                cpuPrev = cpu; tPrev = t;
+                var ld = lastDet;
+                Console.WriteLine($"{t / 1000,5:0.0}s 結果 {secN,3}  OK {cnt[1],3}  低 {cnt[2],3}  なし {cnt[0],3}  " +
+                    $"信頼度 {(cnt[1] > 0 ? secConf / cnt[1] : 0):0.00}  処理 平均 {(secN > 0 ? secProcSum / secN : 0):0.00} 最大 {secProcMax:0.00} ms  " +
+                    $"CPU {cpuPct:0.0}%  最後 #{ld.frameNo} {ld.Status} ({ld.x:0.0},{ld.y:0.0}) 面積 {ld.area} 候補 {ld.candidates} " +
+                    $"{(ld.searchFull != 0 ? "全" : "窓")} {GcDetection.FlagText(ld.Flags)}");
+                Array.Clear(cnt, 0, 3);
+                secProcSum = 0; secProcMax = 0; secConf = 0; secN = 0;
+                nextReport += 1000;
+            }
+        }
+        cam.Stop();
+        csv?.Dispose();
+        double cpuAll = (proc.TotalProcessorTime - cpu0).TotalMilliseconds / sw.Elapsed.TotalMilliseconds / Environment.ProcessorCount * 100;
+        int all = tot[0] + tot[1] + tot[2];
+        procTimes.Sort();
+        double P(double q) => procTimes.Count == 0 ? 0 : procTimes[Math.Min(procTimes.Count - 1, (int)(q * procTimes.Count))];
+        Console.WriteLine($"合計: 結果 {all}（取りこぼし {missedResults}）  OK {tot[1]}（{(all > 0 ? 100.0 * tot[1] / all : 0):0.0}%）  " +
+            $"低 {tot[2]}  なし {tot[0]}");
+        Console.WriteLine($"処理時間: 平均 {(procTimes.Count > 0 ? procTimes.Average() : 0):0.000} ms  中央 {P(0.5):0.000}  " +
+            $"99% {P(0.99):0.000}  最大 {(procTimes.Count > 0 ? procTimes[^1] : 0):0.000} ms  CPU 平均 {cpuAll:0.0}%");
+        if (csvPath != null) Console.WriteLine($"CSV: {Path.GetFullPath(csvPath)}");
+        return 0;
+    }
+
+    private static string DescribeParams(GcDetectParams p) =>
+        string.Join(" ", typeof(GcDetectParams).GetFields(BindingFlags.Public | BindingFlags.Instance)
+            .Select(f => $"{f.Name}={Convert.ToString(f.GetValue(p), CultureInfo.InvariantCulture)}"));
+
+    private static long SerFrameCount(string path)
+    {
+        using var fs = File.OpenRead(path);
+        var h = new byte[178];
+        if (fs.Read(h, 0, h.Length) != h.Length) throw new IOException("SER のヘッダーが読めません");
+        return BitConverter.ToInt32(h, 38);
     }
 
     private static (int x, int y, int v) Brightest(byte[] buf, GcFrameInfo f)

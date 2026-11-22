@@ -20,8 +20,9 @@ SynScanControl.sln
 │   ├── SVBONY_DLL.h       エクスポート関数と構造体の宣言（extern "C"）
 │   ├── SVBONY_DLL.cpp     カメラ制御・画像処理・物体検出の本体（約 1,240 行）
 │   ├── dllmain.cpp / pch.* / framework.h / targetver.h   VS テンプレート
-│   ├── GuideCameraApi.h   新しい映像入力 C API（gc_*、Phase 1〜2。カメラ、ウィンドウ取り込み、SER）
-│   └── GcCamera.h / GcEngine.cpp / GcQhy.cpp / GcSvbony.cpp / GcSim.cpp / GcWindow.cpp / GcSer.cpp   その実装（docs/GUIDE_CAMERA.md）
+│   ├── GuideCameraApi.h   新しい映像入力 C API（gc_*、Phase 1〜3。カメラ、ウィンドウ取り込み、SER、ISS の検出）
+│   ├── GcCamera.h / GcEngine.cpp / GcQhy.cpp / GcSvbony.cpp / GcSim.cpp / GcWindow.cpp / GcSer.cpp   その実装（docs/GUIDE_CAMERA.md）
+│   └── GcDetect.cpp       ISS の検出器（docs/ISS_DETECTOR.md）
 ├── SynScanControl/        C# WinForms アプリ（.NET Framework 4.7.2、x64）
 │   ├── Program.cs         エントリポイント（FormMain を起動）
 │   ├── FormMain.cs        画面のイベント処理とタイマー

@@ -127,6 +127,158 @@ namespace SynScanControl
         [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)] public byte[] process;
     }
 
+    // ---- Phase 3: ISS の検出（GuideCameraApi.h の GC_DETECT_* / GC_DET_* / GC_DETF_*）
+
+    public enum GcDetectMode { Off = 0, Point = 1, Extended = 2 }
+
+    public enum GcDetStatus { None = 0, Ok = 1, Low = 2 }
+
+    [Flags]
+    public enum GcDetFlags
+    {
+        None = 0,
+        LowContrast = 0x0001,
+        AreaSmall = 0x0002,
+        AreaLarge = 0x0004,
+        Edge = 0x0008,
+        Jump = 0x0010,
+        Shape = 0x0020,
+        Ambiguous = 0x0040,
+        TooMany = 0x0080,
+        Reacquire = 0x0100,
+        Dim = 0x0200,
+        Confirming = 0x0400,
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GcDetectParams
+    {
+        public int mode;
+        public int minArea;
+        public int maxArea;
+        public int minContrast;
+        public double sigma;
+        public double peakFraction;
+        public double maxJump;
+        public int trackMargin;
+        public int lostFrames;
+        public int mergeDistance;
+        public int edgeMargin;
+        public double minConfidence;
+        public int minPeak;
+        public int confirmFrames;
+        private int r0, r1, r2, r3, r4, r5;
+
+        /// <summary>"minArea=3;sigma=6;…" の形にする（mode は含めない）。設定ファイルと試験コンソールで使う。</summary>
+        public string ToText()
+        {
+            var sb = new StringBuilder();
+            object boxed = this;
+            foreach (var f in typeof(GcDetectParams).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            {
+                if (f.Name == "mode") continue;
+                if (sb.Length > 0) sb.Append(';');
+                sb.Append(f.Name).Append('=').Append(Convert.ToString(f.GetValue(boxed), System.Globalization.CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// "name=value" を ';' か ',' で区切った文字列で上書きする。知らない名前や不正な値は例外。
+        /// </summary>
+        public GcDetectParams With(string text)
+        {
+            object boxed = this;
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                foreach (var kv in text.Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var a = kv.Split('=');
+                    if (a.Length != 2) throw new ArgumentException("検出設定の書き方は name=value です: " + kv);
+                    string name = a[0].Trim();
+                    var f = typeof(GcDetectParams).GetField(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                    if (f == null || name == "mode") throw new ArgumentException("検出設定に " + name + " はありません");
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    object v = f.FieldType == typeof(int) ? (object)int.Parse(a[1].Trim(), inv) : double.Parse(a[1].Trim(), inv);
+                    f.SetValue(boxed, v);
+                }
+            }
+            return (GcDetectParams)boxed;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GcDetection
+    {
+        public long frameNo;
+        public long utcFileTime;
+        public double qpcMs;
+        public int status;
+        public int flags;
+        public double x, y;
+        public double fullX, fullY;
+        public double confidence;
+        public int area;
+        public int peak;
+        public double flux;
+        public double background;
+        public double noise;
+        public double threshold;
+        public int bboxX, bboxY, bboxW, bboxH;
+        public int searchFull;
+        public int candidates;
+        public double procMs;
+        public int frameWidth, frameHeight;
+        public int roiX, roiY, bin;
+        private int r0, r1, r2, r3;
+
+        public GcDetStatus Status { get { return (GcDetStatus)status; } }
+        public GcDetFlags Flags { get { return (GcDetFlags)flags; } }
+        public DateTime Utc { get { return DateTime.FromFileTimeUtc(utcFileTime); } }
+
+        public const string CsvHeader =
+            "utc,frame,status,flags,x,y,full_x,full_y,err_x,err_y,confidence,area,peak,flux,background,noise,threshold," +
+            "bbox_x,bbox_y,bbox_w,bbox_h,search_full,candidates,proc_ms";
+
+        /// <summary>CSV の 1 行（FR-L1 の検出部分）。誤差は目標（照準点など、全画面座標）があれば「重心 - 目標」。</summary>
+        public string ToCsv(double? targetX, double? targetY)
+        {
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            string ex = "", ey = "";
+            if (targetX.HasValue && targetY.HasValue && Status != GcDetStatus.None)
+            {
+                ex = (fullX - targetX.Value).ToString("0.00", ic);
+                ey = (fullY - targetY.Value).ToString("0.00", ic);
+            }
+            return string.Join(",", new[] {
+                Utc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", ic), frameNo.ToString(ic), Status.ToString(), "0x" + flags.ToString("X4", ic),
+                x.ToString("0.00", ic), y.ToString("0.00", ic), fullX.ToString("0.00", ic), fullY.ToString("0.00", ic), ex, ey,
+                confidence.ToString("0.000", ic), area.ToString(ic), peak.ToString(ic), flux.ToString("0", ic),
+                background.ToString("0.0", ic), noise.ToString("0.00", ic), threshold.ToString("0.0", ic),
+                bboxX.ToString(ic), bboxY.ToString(ic), bboxW.ToString(ic), bboxH.ToString(ic),
+                searchFull.ToString(ic), candidates.ToString(ic), procMs.ToString("0.000", ic) });
+        }
+
+        /// <summary>理由のビットを短い日本語にする（表示とログ用）。</summary>
+        public static string FlagText(GcDetFlags f)
+        {
+            if (f == GcDetFlags.None) return "";
+            var parts = new List<string>();
+            if ((f & GcDetFlags.LowContrast) != 0) parts.Add("低コントラスト");
+            if ((f & GcDetFlags.AreaSmall) != 0) parts.Add("小さい");
+            if ((f & GcDetFlags.AreaLarge) != 0) parts.Add("大きすぎ");
+            if ((f & GcDetFlags.Edge) != 0) parts.Add("画面端");
+            if ((f & GcDetFlags.Jump) != 0) parts.Add("移動量");
+            if ((f & GcDetFlags.Shape) != 0) parts.Add("細長い");
+            if ((f & GcDetFlags.Ambiguous) != 0) parts.Add("候補複数");
+            if ((f & GcDetFlags.TooMany) != 0) parts.Add("画素多すぎ");
+            if ((f & GcDetFlags.Reacquire) != 0) parts.Add("再捕捉");
+            if ((f & GcDetFlags.Dim) != 0) parts.Add("暗い");
+            if ((f & GcDetFlags.Confirming) != 0) parts.Add("確認中");
+            return string.Join(",", parts);
+        }
+    }
+
     public static class GuideCameraNative
     {
         private const string Dll = "SVBONYDLL.dll";
@@ -157,6 +309,12 @@ namespace SynScanControl
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_EnumerateWindows([Out] GcWindowInfoRaw[] list, int maxCount);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)] public static extern int gc_StartRecord(int h, string path);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_StopRecord(int h);
+        // Phase 3
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_GetDefaultDetectParams(int mode, ref GcDetectParams p);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_SetDetect(int h, ref GcDetectParams p);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_ResetDetect(int h);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_GetDetection(int h, ref GcDetection d, long afterFrameNo, int waitMs);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_DetectImage(ref GcDetectParams p, byte[] image, int width, int height, int stride, ref GcDetection d);
 
         internal static string Str(byte[] b)
         {
@@ -403,6 +561,37 @@ namespace SynScanControl
             var s = new GcStats();
             Check("gc_GetStats", GuideCameraNative.gc_GetStats(H, ref s));
             return s;
+        }
+
+        // ---- Phase 3: 検出
+
+        public static GcDetectParams DefaultDetectParams(GcDetectMode mode)
+        {
+            var p = new GcDetectParams();
+            Check("gc_GetDefaultDetectParams", GuideCameraNative.gc_GetDefaultDetectParams((int)mode, ref p));
+            return p;
+        }
+
+        /// <summary>取得スレッドでの検出を始める・設定を変える（mode = Off で止める）。追跡はやり直しになる。</summary>
+        public void SetDetect(GcDetectParams p) { Check("gc_SetDetect", GuideCameraNative.gc_SetDetect(H, ref p)); }
+
+        public void ResetDetect() { Check("gc_ResetDetect", GuideCameraNative.gc_ResetDetect(H)); }
+
+        /// <summary>afterFrameNo より新しい検出結果（最新）を受け取る。戻り値: true = 取得、false = タイムアウト。</summary>
+        public bool GetDetection(out GcDetection d, long afterFrameNo, int waitMs)
+        {
+            d = new GcDetection();
+            int r = GuideCameraNative.gc_GetDetection(H, ref d, afterFrameNo, waitMs);
+            if (r < 0) throw new GuideCameraException("gc_GetDetection", r);
+            return r == 1;
+        }
+
+        /// <summary>8bit 1 チャンネルの画像で検出だけ行う（追跡なし）。</summary>
+        public static GcDetection DetectImage(GcDetectParams p, byte[] image, int width, int height, int stride)
+        {
+            var d = new GcDetection();
+            Check("gc_DetectImage", GuideCameraNative.gc_DetectImage(ref p, image, width, height, stride, ref d));
+            return d;
         }
 
         private int H

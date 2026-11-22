@@ -122,7 +122,8 @@ dotnet build tools\GuideCamTest -c Release
 | `list [--sdk-dir <dir>]` | SDK の読み込み状態と、接続中のカメラの ID 一覧（全メーカーを走査する） |
 | `windows` | 取り込めるウィンドウの一覧（`WIN:0x...` の ID、大きさ、プロセス名、タイトル） |
 | `run <ID> [--roi x,y,w,h,bin] [--exp us] [--gain n] [--usb n] [--speed n] [--fps-limit n] [--read-fps n] [--seconds n] [--save f.pgm] [--record f.ser] [--play-speed x]` | 取得して 1 秒ごとに統計（取得 fps、上書き、SDK 落ち、遅延、CPU 使用率、最大輝度の位置）を表示 |
-| `stress <ID> [--seconds n]` | 取得中に別スレッドから ROI・露出（対応していれば）・fps 上限・停止/再開を変え続け、不正なフレームやエラーが無いかを確かめる |
+| `stress <ID> [--seconds n]` | 取得中に別スレッドから ROI・露出（対応していれば）・fps 上限・停止/再開・検出の設定を変え続け、不正なフレームや検出結果、エラーが無いかを確かめる |
+| `detect <ID> [--mode point\|extended] [--p ...] [--csv f] [--once 1] ...` | ISS の検出（Phase 3）。[ISS_DETECTOR.md](ISS_DETECTOR.md) §4 |
 
 既定では `SynScanControl\bin\Release\SVBONYDLL.dll` を使います（`--dll-dir` で変更）。
 
@@ -171,6 +172,29 @@ QHY5III462C（と SVBONY）で行います。**SharpCap が使用中のカメラ
 5. 両方の画面で取得 fps（20〜30 fps が目標、NFR-4）、遅延、CPU 使用率を記録する。プレーヤーを他のウィンドウの後ろに回しても取り込めることを確かめる。
 6. 両方の画面を閉じて開き直し、ROI と照準点が戻ることを確かめる。
 
+ユーザーのプレーヤーを使わずに試すときは、ffplay で専用のウィンドウを開きます（音なし、ループ）。
+
+```powershell
+ffplay -an -loop 0 -x 1280 -y 720 -left 40 -top 40 -window_title GcVideoTest_Timeline "D:\Original\Claude\SynScanControl\関連資料\Timeline 1.mp4"
+```
+
+#### 結果（2026-11-22、試験コンソールでの取り込み）
+
+ffplay のウィンドウ（取り込み画像 1284x767、画面の拡大率 150%）を、試験コンソール 2 つで同時に 20〜30 秒取り込みました。動画は 1920x1080 の画面録画で、左上が SharpCap のメイン画像、その右がガイド画像です。
+
+| 項目 | メイン | ガイド |
+|---|---|---|
+| ID と ROI | `WIN:title=GcVideoTest`、`4,130,320,224` | 同じ ID、`436,116,116,140` |
+| 取得 fps（上限） | 30.0（30） | 20.0（20） |
+| 上書き・エラー | 0・0 | 0・0 |
+| 遅延（画面合成から） | 平均 0.2〜2.7 ms、最大 23 ms | 平均 5〜8.5 ms、最大 25 ms |
+| CPU（32 コア換算） | 平均 0.2% | 平均 0.0〜0.1% |
+| 写っているもの | ISS の広がった像。位置は動き回り、視野から外れる時間もある（最大輝度 8） | ISS の飽和した点。ほぼ中央 (56,64) にとどまる |
+
+- 取得の途中でプレーヤーを最背面に回しても（他のウィンドウで隠れても）、fps とエラーは変わらない。
+- 最初はメインの ROI を `4,104,320,320` にしていたが、SharpCap のメニュー文字が入り、最大輝度がそこになった。**ROI は画像の表示部分だけにすること。** Phase 3 の検出器も、文字や枠を誤検出しない作りにする。
+- 手順 2〜4、6（映像入力画面での選択・ドラッグ・照準点・開き直し）は、この日は行っていない。
+
 ### 5.3 SharpCap からの取り込み（実運用の前に）
 
 1. SharpCap でメインカメラのプレビューを表示し、表示倍率（Zoom）を運用で使う値に固定する。
@@ -190,7 +214,7 @@ QHY5III462C（と SVBONY）で行います。**SharpCap が使用中のカメラ
 
 ## 7. 未対応・今後
 
-- 検出（Detector）を新しい取得経路につなぐ（Phase 3）。外部から画像を渡して検出だけ行う API も Phase 3 で追加する。
+- ~~検出（Detector）を新しい取得経路につなぐ（Phase 3）。~~ 済み（[ISS_DETECTOR.md](ISS_DETECTOR.md)）。外部から画像を渡して検出だけ行う `gc_DetectImage` も追加した。
 - SharpCap の表示倍率の変化の検出（FR-M4。像の大きさの変化から見る）。
 - 16bit 出力、デベイヤー表示、カラーでの SER 録画。
 - SVBONY SDK の最新版への差し替え（FR-C2）。関数は名前で解決しているので、DLL とヘッダーを差し替えて再ビルドし、`list` と `run` で確認する。

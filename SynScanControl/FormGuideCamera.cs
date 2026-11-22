@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -20,6 +21,8 @@ namespace SynScanControl
     /// ・プレビュー上のドラッグで取り込み領域（ROI）を選び（FR-M2）、クリックで照準点を決める（FR-V7）。
     /// ・映像源ごとに ROI、照準点、fps 上限、露出などを保存し、次に開いたときに戻す（FR-C7）。
     /// ・SER に録画できる（FR-L2）。
+    /// ・ISS を検出し（Phase 3、DLL の取得スレッドで全フレーム）、外接矩形・重心・目標からの誤差を重ねて表示する（FR-V2）。
+    ///   ガイドは点状（POINT）、メインは広がった像（EXTENDED）。検出結果は CSV に記録できる（FR-L1 の検出部分）。
     /// ・プレビューは別スレッドで最新フレームだけを読み、表示 fps を抑える（既定 10 fps）。
     /// 画面はコードだけで組み立てている（デザイナーは使わない）。
     /// </summary>
@@ -58,12 +61,15 @@ namespace SynScanControl
         private readonly Button buttonStart = new Button { Text = "取得開始", Width = 80, Enabled = false };
         private readonly Button buttonStop = new Button { Text = "取得停止", Width = 80, Enabled = false };
         private readonly Button buttonRecord = new Button { Text = "録画…", Width = 70, Enabled = false };
+        private readonly CheckBox checkDetect = ToggleButton("ISS 検出", 80);
+        private readonly Button buttonDetectSettings = new Button { Text = "検出設定…", Width = 80, Enabled = false };
+        private readonly Button buttonDetectLog = new Button { Text = "検出ログ…", Width = 80, Enabled = false };
 
         private readonly PictureBox picture = new DoubleBufferedPictureBox
         {
             SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black, Dock = DockStyle.Fill,
         };
-        private readonly Label labelStats = new Label { Dock = DockStyle.Bottom, Height = 52, Font = new Font("Consolas", 9) };
+        private readonly Label labelStats = new Label { Dock = DockStyle.Bottom, Height = 68, Font = new Font("Consolas", 9) };
         private readonly System.Windows.Forms.Timer statsTimer = new System.Windows.Forms.Timer { Interval = 1000 };
 
         private GuideCamera camera;
@@ -90,6 +96,21 @@ namespace SynScanControl
         private int latencyCount;
         private readonly object latencyLock = new object();
 
+        // 検出（Phase 3）。結果は検出スレッドが全フレーム分受け取り、統計とログに使う
+        private Thread detectThread;
+        private volatile bool detectRun;
+        private readonly object detectLock = new object();
+        private int detOk, detLow, detNone;
+        private double detProcSum, detProcMax, detConfSum;
+        private GcDetection detLast;      // 検出スレッドが最後に受け取った結果（detectLock）
+        private bool hasDetLast;
+        private StreamWriter detLog;      // detectLock
+        private string detLogPath;
+        private double? logTargetX, logTargetY; // ログの誤差の目標（UI スレッドで更新、detectLock）
+        // 表示中のフレームの検出結果（UI スレッドだけで使う）
+        private GcDetection shownDet;
+        private bool hasShownDet;
+
         public FormGuideCamera() : this(VideoRole.Guide) { }
 
         public FormGuideCamera(VideoRole role)
@@ -106,6 +127,7 @@ namespace SynScanControl
                 buttonRoi, buttonRoiFull, checkSelectRoi, checkAim, buttonAimCenter,
                 Cap("露出 ms"), numExposureMs, Cap("ゲイン"), numGain, Cap("USB"), numUsb, Cap("再生速度"), numSpeed,
                 Cap("取得上限 fps"), numFpsLimit, Cap("表示 fps"), numPreviewFps, buttonStart, buttonStop, buttonRecord,
+                checkDetect, buttonDetectSettings, buttonDetectLog,
             });
             top.SetFlowBreak(buttonSer, true);
             top.SetFlowBreak(buttonAimCenter, true);
@@ -127,6 +149,9 @@ namespace SynScanControl
             buttonStart.Click += (s, e) => Try(() => { camera.Start(); UpdateButtons(); });
             buttonStop.Click += (s, e) => Try(() => { camera.Stop(); UpdateButtons(); });
             buttonRecord.Click += (s, e) => ToggleRecord();
+            checkDetect.CheckedChanged += (s, e) => OnDetectToggled();
+            buttonDetectSettings.Click += (s, e) => EditDetectSettings();
+            buttonDetectLog.Click += (s, e) => ToggleDetectLog();
             buttonRoi.Click += (s, e) => ApplyRoi((int)numX.Value, (int)numY.Value, (int)numW.Value, (int)numH.Value, (int)numBin.Value);
             buttonRoiFull.Click += (s, e) => ApplyRoi(0, 0, 0, 0, (int)numBin.Value);
             checkSelectRoi.CheckedChanged += (s, e) => OnSelectRoiToggled();
@@ -277,7 +302,12 @@ namespace SynScanControl
                 ApplySavedSettings();
                 cpuPrev = Process.GetCurrentProcess().TotalProcessorTime;
                 tPrev = clock.Elapsed.TotalMilliseconds;
+                updatingUi = true;
+                checkDetect.Checked = settings.DetectOn;
+                updatingUi = false;
+                ApplyDetect();
                 StartPreview();
+                StartDetectThread();
                 statsTimer.Start();
                 VideoSourceSettings.AddRecent(role.ToString(), id);
             });
@@ -289,6 +319,9 @@ namespace SynScanControl
         {
             statsTimer.Stop();
             StopPreview();
+            StopDetectThread();
+            CloseDetectLog();
+            hasShownDet = false;
             if (camera != null)
             {
                 try { camera.Dispose(); } catch { }
@@ -311,6 +344,10 @@ namespace SynScanControl
             buttonStop.Enabled = open && streaming;
             buttonRecord.Enabled = open;
             buttonRecord.Text = recording ? "録画停止" : "録画…";
+            checkDetect.Enabled = open;
+            buttonDetectSettings.Enabled = open;
+            buttonDetectLog.Enabled = open;
+            buttonDetectLog.Text = detLogPath != null ? "ログ停止" : "検出ログ…";
             foreach (Control c in new Control[] { numX, numY, numW, numH, numBin, buttonRoi, buttonRoiFull, numFpsLimit, checkSelectRoi, checkAim, buttonAimCenter })
                 c.Enabled = open;
             // 映像源が対応していない制御項目は無効のままにする
@@ -583,6 +620,8 @@ namespace SynScanControl
                         Font, br, off.X + 4, off.Y + 4);
             }
 
+            if (hasShownDet && !checkSelectRoi.Checked) DrawDetection(g, scale, off);
+
             if (dragging)
             {
                 var r = Rectangle.FromLTRB(Math.Min(dragStart.X, dragNow.X), Math.Min(dragStart.Y, dragNow.Y),
@@ -597,6 +636,198 @@ namespace SynScanControl
             {
                 using (var br = new SolidBrush(Color.Yellow))
                     g.DrawString("取り込む領域をドラッグしてください（ボタンをもう一度押すとやめます）", Font, br, off.X + 4, off.Y + 4);
+            }
+        }
+
+        /// <summary>補正の目標（全画面座標）。照準点があればそれ、メインで照準点が無ければ表示中の ROI の中心。</summary>
+        private bool GetTarget(out double tx, out double ty)
+        {
+            tx = ty = 0;
+            if (settings.HasAim) { tx = settings.AimX; ty = settings.AimY; return true; }
+            if (role == VideoRole.Main && roiW > 0 && roiH > 0)
+            {
+                tx = (roiX + roiW / 2.0) * roiBin;
+                ty = (roiY + roiH / 2.0) * roiBin;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>検出結果の重ね表示（FR-V2）: 外接矩形、重心、目標からの誤差ベクトル、数値。</summary>
+        private void DrawDetection(Graphics g, float scale, PointF off)
+        {
+            var d = shownDet;
+            if (d.frameWidth != imageSize.Width || d.frameHeight != imageSize.Height) return; // ROI を変えた直後
+            var status = d.Status;
+            bool hasBlob = d.area > 0;
+            Color c = status == GcDetStatus.Ok ? Color.Orange : status == GcDetStatus.Low ? Color.Yellow : Color.Gray;
+            float px = off.X + (float)d.x * scale, py = off.Y + (float)d.y * scale;
+            if (hasBlob)
+            {
+                using (var pen = new Pen(c, 1.5f) { DashStyle = status == GcDetStatus.Ok ? DashStyle.Solid : DashStyle.Dash })
+                {
+                    var r = new RectangleF(off.X + d.bboxX * scale - 3, off.Y + d.bboxY * scale - 3, d.bboxW * scale + 6, d.bboxH * scale + 6);
+                    g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
+                    g.DrawLine(pen, px - 6, py, px + 6, py);
+                    g.DrawLine(pen, px, py - 6, px, py + 6);
+                }
+            }
+            string err = "";
+            double tx, ty;
+            if (status != GcDetStatus.None && GetTarget(out tx, out ty))
+            {
+                float ax = off.X + (float)(tx / roiBin - roiX) * scale, ay = off.Y + (float)(ty / roiBin - roiY) * scale;
+                using (var pen = new Pen(c, 2f) { EndCap = LineCap.ArrowAnchor })
+                    g.DrawLine(pen, ax, ay, px, py);
+                err = string.Format("  誤差 ({0:+0.0;-0.0}, {1:+0.0;-0.0}) px", d.fullX - tx, d.fullY - ty);
+            }
+            string text = status == GcDetStatus.None && !hasBlob
+                ? string.Format("ISS なし  {0}", GcDetection.FlagText(d.Flags))
+                : string.Format("ISS {0}  信頼度 {1:0.00}  ({2:0.0}, {3:0.0}){4}  面積 {5}  {6:0.00} ms  {7}",
+                    status == GcDetStatus.Ok ? "OK" : status == GcDetStatus.Low ? "低信頼" : "不採用",
+                    d.confidence, d.fullX, d.fullY, err, d.area, d.procMs, GcDetection.FlagText(d.Flags));
+            using (var bg = new SolidBrush(Color.FromArgb(150, Color.Black)))
+            using (var br = new SolidBrush(c))
+            {
+                var size = g.MeasureString(text, Font);
+                float ty2 = off.Y + imageSize.Height * scale - size.Height - 4;
+                g.FillRectangle(bg, off.X + 2, ty2 - 1, size.Width + 4, size.Height + 2);
+                g.DrawString(text, Font, br, off.X + 4, ty2);
+            }
+        }
+
+        // ---------------------------------------------------------------- 検出（Phase 3）
+
+        private GcDetectMode DetectMode { get { return role == VideoRole.Main ? GcDetectMode.Extended : GcDetectMode.Point; } }
+
+        /// <summary>保存してある設定（無ければ既定値）。不正な値が保存されていたら既定値に戻す。</summary>
+        private GcDetectParams CurrentDetectParams()
+        {
+            var p = GuideCamera.DefaultDetectParams(DetectMode);
+            try { return p.With(settings.DetectParams); }
+            catch (ArgumentException) { return p; }
+            catch (FormatException) { return p; }
+        }
+
+        private void ApplyDetect()
+        {
+            if (camera == null) return;
+            var p = checkDetect.Checked ? CurrentDetectParams() : GuideCamera.DefaultDetectParams(GcDetectMode.Off);
+            Try(() => camera.SetDetect(p));
+            if (!checkDetect.Checked) hasShownDet = false;
+            lock (detectLock) { detOk = detLow = detNone = 0; detProcSum = detProcMax = detConfSum = 0; hasDetLast = false; }
+            picture.Invalidate();
+        }
+
+        private void OnDetectToggled()
+        {
+            if (camera == null || updatingUi) return;
+            settings.DetectOn = checkDetect.Checked;
+            SaveSettings();
+            ApplyDetect();
+        }
+
+        private void EditDetectSettings()
+        {
+            if (camera == null) return;
+            var defaults = GuideCamera.DefaultDetectParams(DetectMode);
+            using (var dlg = new DetectSettingsDialog(RoleName, CurrentDetectParams(), defaults))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                settings.DetectParams = dlg.Result.ToText();
+                SaveSettings();
+                ApplyDetect();
+            }
+        }
+
+        private void ToggleDetectLog()
+        {
+            if (camera == null) return;
+            if (detLogPath != null) { CloseDetectLog(); UpdateButtons(); return; }
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SynScanControl", "logs");
+            Directory.CreateDirectory(dir);
+            using (var dlg = new SaveFileDialog
+            {
+                Filter = "CSV ファイル (*.csv)|*.csv",
+                InitialDirectory = dir,
+                FileName = string.Format("detect_{0}_{1:yyyyMMdd_HHmmss}.csv", role == VideoRole.Main ? "main" : "guide", DateTime.Now),
+                Title = "検出ログ",
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                Try(() =>
+                {
+                    var w = new StreamWriter(dlg.FileName, false, new UTF8Encoding(true));
+                    w.WriteLine("# " + Describe(camera.Id) + "  " + RoleName + "  検出設定 " + CurrentDetectParams().ToText());
+                    w.WriteLine(GcDetection.CsvHeader);
+                    lock (detectLock) { detLog = w; }
+                    detLogPath = dlg.FileName;
+                });
+            }
+            UpdateLogTarget();
+            UpdateButtons();
+        }
+
+        private void CloseDetectLog()
+        {
+            lock (detectLock)
+            {
+                if (detLog != null) { try { detLog.Dispose(); } catch { } detLog = null; }
+            }
+            detLogPath = null;
+        }
+
+        /// <summary>ログに書く誤差の目標を、現在の照準点・ROI から決め直す（UI スレッド）。</summary>
+        private void UpdateLogTarget()
+        {
+            double tx, ty;
+            bool ok = GetTarget(out tx, out ty);
+            lock (detectLock) { logTargetX = ok ? tx : (double?)null; logTargetY = ok ? ty : (double?)null; }
+        }
+
+        private void StartDetectThread()
+        {
+            detectRun = true;
+            detectThread = new Thread(DetectLoop) { IsBackground = true, Name = "DetectResults" };
+            detectThread.Start();
+        }
+
+        private void StopDetectThread()
+        {
+            detectRun = false;
+            if (detectThread != null) { detectThread.Join(1000); detectThread = null; }
+        }
+
+        /// <summary>検出結果を全フレーム分受け取り、統計を数え、ログに書く。</summary>
+        private void DetectLoop()
+        {
+            var cam = camera;
+            long last = 0;
+            while (detectRun)
+            {
+                GcDetection d;
+                try
+                {
+                    if (!cam.GetDetection(out d, last, 300)) continue;
+                }
+                catch (ObjectDisposedException) { return; }
+                catch (Exception) { Thread.Sleep(200); continue; }
+                last = d.frameNo;
+                lock (detectLock)
+                {
+                    if (d.Status == GcDetStatus.Ok) { detOk++; detConfSum += d.confidence; }
+                    else if (d.Status == GcDetStatus.Low) detLow++;
+                    else detNone++;
+                    detProcSum += d.procMs;
+                    detProcMax = Math.Max(detProcMax, d.procMs);
+                    detLast = d;
+                    hasDetLast = true;
+                    if (detLog != null)
+                    {
+                        try { detLog.WriteLine(d.ToCsv(logTargetX, logTargetY)); }
+                        catch (IOException) { try { detLog.Dispose(); } catch { } detLog = null; }
+                    }
+                }
             }
         }
 
@@ -664,6 +895,12 @@ namespace SynScanControl
                 double lat = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency - f.qpcMs;
                 lock (latencyLock) { latencySum += lat; latencyMax = Math.Max(latencyMax, lat); latencyCount++; }
 
+                // このフレーム（か、その間に届いたもっと新しいフレーム）の検出結果。フレームと同時に公開されるので、検出中なら必ずある
+                GcDetection det;
+                bool hasDet = false;
+                try { hasDet = cam.GetDetection(out det, f.frameNo - 1, 0); }
+                catch (Exception) { det = new GcDetection(); }
+
                 var bmp = ToBitmap(buf, f);
                 try
                 {
@@ -672,6 +909,8 @@ namespace SynScanControl
                         var old = picture.Image;
                         imageSize = bmp.Size;
                         picture.Image = bmp;
+                        shownDet = det;
+                        hasShownDet = hasDet && checkDetect.Checked;
                         if (old != null) old.Dispose();
                     }));
                 }
@@ -741,7 +980,8 @@ namespace SynScanControl
                     st.streaming != 0 ? "取得中" : "停止中", st.fps, st.fpsLimit > 0 ? st.fpsLimit.ToString("0") : "なし",
                     st.framesCaptured, st.framesSkipped, st.sdkDropped < 0 ? "-" : st.sdkDropped.ToString(), st.errors,
                     st.avgSdkMs, avg, max, camera.IsWindowSource ? "（画面表示から）" : "", cpuPct, Environment.ProcessorCount,
-                    roiX, roiY, roiW, roiH, roiBin, src + rec);
+                    roiX, roiY, roiW, roiH, roiBin, src + rec) + "\r\n" + DetectStatsLine();
+                UpdateLogTarget();
                 if (camera.IsWindowSource && st.sourceWidth > 0) CheckSourceSize(st.sourceWidth, st.sourceHeight);
                 // 録画が止まった（書き込みエラーなど）ときのボタン表示
                 if ((st.recording != 0) != (buttonRecord.Text == "録画停止")) UpdateButtons();
@@ -750,6 +990,29 @@ namespace SynScanControl
             {
                 labelStats.Text = ex.Message;
             }
+        }
+
+        /// <summary>直近 1 秒の検出の内訳と処理時間（FR-V8、NFR-5）。読んだら数え直す。</summary>
+        private string DetectStatsLine()
+        {
+            if (!checkDetect.Checked) return "検出 停止中";
+            int ok, low, none; double procSum, procMax, confSum; GcDetection last; bool has; bool logging;
+            lock (detectLock)
+            {
+                ok = detOk; low = detLow; none = detNone; procSum = detProcSum; procMax = detProcMax; confSum = detConfSum;
+                last = detLast; has = hasDetLast; logging = detLog != null;
+                detOk = detLow = detNone = 0; detProcSum = detProcMax = detConfSum = 0;
+            }
+            int n = ok + low + none;
+            string pos = "";
+            double tx, ty;
+            if (has && last.Status != GcDetStatus.None)
+                pos = GetTarget(out tx, out ty)
+                    ? string.Format("  最新 ({0:0.0}, {1:0.0}) 誤差 ({2:+0.0;-0.0}, {3:+0.0;-0.0})", last.fullX, last.fullY, last.fullX - tx, last.fullY - ty)
+                    : string.Format("  最新 ({0:0.0}, {1:0.0})", last.fullX, last.fullY);
+            string log = detLogPath != null ? (logging ? "  ログ " + Path.GetFileName(detLogPath) : "  ログ 書き込みエラーで停止") : "";
+            return string.Format("検出 {0}/秒  OK {1}  低信頼 {2}  なし {3}  信頼度 {4:0.00}  処理 平均 {5:0.00} 最大 {6:0.00} ms{7}{8}",
+                n, ok, low, none, ok > 0 ? confSum / ok : 0, n > 0 ? procSum / n : 0, procMax, pos, log);
         }
 
         // ---------------------------------------------------------------- 部品
@@ -845,5 +1108,99 @@ namespace SynScanControl
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message); }
         }
+    }
+
+    /// <summary>検出設定（GcDetectParams）を項目名と説明つきで編集するダイアログ。</summary>
+    public class DetectSettingsDialog : Form
+    {
+        private readonly DetectParamsView view;
+        private readonly GcDetectParams defaults;
+        private readonly PropertyGrid grid = new PropertyGrid { Dock = DockStyle.Fill, ToolbarVisible = false, PropertySort = PropertySort.Categorized };
+
+        public GcDetectParams Result { get { return view.Params; } }
+
+        public DetectSettingsDialog(string roleName, GcDetectParams current, GcDetectParams defaults)
+        {
+            this.defaults = defaults;
+            view = new DetectParamsView(current);
+            Text = roleName + "映像の検出設定（" + (current.mode == (int)GcDetectMode.Extended ? "広がった像" : "点状の像") + "）";
+            ClientSize = new Size(520, 560);
+            StartPosition = FormStartPosition.CenterParent;
+            MinimizeBox = false; MaximizeBox = false;
+            grid.SelectedObject = view;
+
+            var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Width = 80 };
+            var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, Width = 80 };
+            var reset = new Button { Text = "既定値に戻す", Width = 100 };
+            reset.Click += (s, e) => { view.Params = this.defaults; grid.Refresh(); };
+            var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
+            bottom.Controls.AddRange(new Control[] { cancel, ok, reset });
+            Controls.Add(grid);
+            Controls.Add(bottom);
+            AcceptButton = ok;
+            CancelButton = cancel;
+        }
+    }
+
+    /// <summary>PropertyGrid 用の表示（日本語の項目名と説明）。値は GcDetectParams にそのまま入れる。</summary>
+    public class DetectParamsView
+    {
+        public GcDetectParams Params;
+
+        public DetectParamsView(GcDetectParams p) { Params = p; }
+
+        private const string C1 = "1. 明るさ（閾値）", C2 = "2. 大きさと形", C3 = "3. 追跡", C4 = "4. 判定";
+
+        [System.ComponentModel.Category(C1), System.ComponentModel.DisplayName("コントラストの下限"),
+         System.ComponentModel.Description("閾値の下限（背景からの輝度差、0〜255）。これより暗い像は検出しない。")]
+        public int MinContrast { get { return Params.minContrast; } set { Params.minContrast = Math.Max(1, Math.Min(255, value)); } }
+
+        [System.ComponentModel.Category(C1), System.ComponentModel.DisplayName("ノイズの倍数（σ）"),
+         System.ComponentModel.Description("閾値 = 背景 + この値 × ノイズ（他の条件と大きいほう）。ノイズの多い映像で大きくする。")]
+        public double Sigma { get { return Params.sigma; } set { Params.sigma = Math.Max(0, value); } }
+
+        [System.ComponentModel.Category(C1), System.ComponentModel.DisplayName("最大輝度に対する割合"),
+         System.ComponentModel.Description("閾値 = 背景 + この割合 × (最大輝度 - 背景)。点状は 0.5 程度で芯だけ、広がった像は 0.2 程度で全体を取る。")]
+        public double PeakFraction { get { return Params.peakFraction; } set { Params.peakFraction = Math.Max(0, Math.Min(0.95, value)); } }
+
+        [System.ComponentModel.Category(C1), System.ComponentModel.DisplayName("最大輝度の下限"),
+         System.ComponentModel.Description("像の最も明るい画素がこれ未満なら捨てる（0〜255）。ガイドでは飽和に近い値にして星を除く。0 で使わない。")]
+        public int MinPeak { get { return Params.minPeak; } set { Params.minPeak = Math.Max(0, Math.Min(255, value)); } }
+
+        [System.ComponentModel.Category(C2), System.ComponentModel.DisplayName("最小面積（画素）"),
+         System.ComponentModel.Description("これより小さい像は捨てる（ホットピクセル、雑音）。ビニング後の画素数。")]
+        public int MinArea { get { return Params.minArea; } set { Params.minArea = Math.Max(1, value); } }
+
+        [System.ComponentModel.Category(C2), System.ComponentModel.DisplayName("最大面積（画素）"),
+         System.ComponentModel.Description("これより大きい像は捨てる（月、建物の灯り、ドームの縁）。0 で制限なし。")]
+        public int MaxArea { get { return Params.maxArea; } set { Params.maxArea = Math.Max(0, value); } }
+
+        [System.ComponentModel.Category(C2), System.ComponentModel.DisplayName("まとめる距離（画素）"),
+         System.ComponentModel.Description("この距離以内の領域を 1 つの像にまとめる（広がった像は太陽電池パネルが分かれて写るため、点状の像は照準線などで割れるため）。")]
+        public int MergeDistance { get { return Params.mergeDistance; } set { Params.mergeDistance = Math.Max(0, value); } }
+
+        [System.ComponentModel.Category(C2), System.ComponentModel.DisplayName("画面端の幅（画素）"),
+         System.ComponentModel.Description("像が画面端からこの距離以内にかかっていたら見切れとみなし、信頼度を下げる。")]
+        public int EdgeMargin { get { return Params.edgeMargin; } set { Params.edgeMargin = Math.Max(0, value); } }
+
+        [System.ComponentModel.Category(C3), System.ComponentModel.DisplayName("追跡窓の余白（画素）"),
+         System.ComponentModel.Description("前の位置の周りのこの範囲だけを探す（速く、他の物を拾いにくい）。0 で毎回全画面。")]
+        public int TrackMargin { get { return Params.trackMargin; } set { Params.trackMargin = Math.Max(0, value); } }
+
+        [System.ComponentModel.Category(C3), System.ComponentModel.DisplayName("移動量の上限（画素）"),
+         System.ComponentModel.Description("予測位置からこれ以上離れた像は別物として捨てる。0 で制限なし。")]
+        public double MaxJump { get { return Params.maxJump; } set { Params.maxJump = Math.Max(0, value); } }
+
+        [System.ComponentModel.Category(C3), System.ComponentModel.DisplayName("見失い（フレーム）"),
+         System.ComponentModel.Description("これだけ続けて見つからなければ、追跡をやめて全画面から探し直す。")]
+        public int LostFrames { get { return Params.lostFrames; } set { Params.lostFrames = Math.Max(1, value); } }
+
+        [System.ComponentModel.Category(C3), System.ComponentModel.DisplayName("再捕捉の確認（フレーム）"),
+         System.ComponentModel.Description("見失った後、同じ場所にこれだけ続けて見えるまで「低信頼」のままにする（一瞬の誤検出で補正しない）。")]
+        public int ConfirmFrames { get { return Params.confirmFrames; } set { Params.confirmFrames = Math.Max(1, value); } }
+
+        [System.ComponentModel.Category(C4), System.ComponentModel.DisplayName("信頼度の下限"),
+         System.ComponentModel.Description("信頼度（0〜1）がこれ以上なら「OK」（補正に使える）、未満なら「低信頼」。")]
+        public double MinConfidence { get { return Params.minConfidence; } set { Params.minConfidence = Math.Max(0, Math.Min(1, value)); } }
     }
 }

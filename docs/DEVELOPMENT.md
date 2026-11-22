@@ -116,6 +116,8 @@ SatelliteTracker の画面構成が変わると、ボタンの検出が壊れま
 
 [GUIDE_CAMERA.md](GUIDE_CAMERA.md) の「メーカーを追加するとき」を参照してください。C API を変えたら `GuideCameraApi.h` と `SynScanControl/GuideCameraDll.cs` の構造体を揃え、`tools/GuideCamTest` の `run SIM:0` と `stress SIM:0` で確認します。新しい .cpp は `/utf-8` 付き・プリコンパイル済みヘッダーなしでビルドします（日本語の文字列を UTF-8 で扱うため）。`GcWindow.cpp` は C++/WinRT を使うので、このファイルだけ C++17（`LanguageStandard` = `stdcpp17`）です。ウィンドウ取り込みは `windows` で ID を調べてから `run WIN:0x...`、SER は `run "SER:<パス>"` で確認します。
 
+検出器（`GcDetect.cpp`）を変えたら、動画から切り出した SER で `detect "SER:<パス>" --mode point|extended --once 1 --play-speed 20 --csv <file>` を実行し、[ISS_DETECTOR.md](ISS_DETECTOR.md) §5 の検出率・処理時間と比べます。`GcDetectParams` に項目を足すときは `reserved` を減らして構造体の大きさを保ち、`GuideCameraDll.cs` と映像入力画面の設定画面（`DetectParamsView`）にも足します。
+
 ---
 
 ## 3. 動作確認のポイント

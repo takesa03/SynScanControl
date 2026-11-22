@@ -1,5 +1,5 @@
 // GuideCameraApi.h
-// マルチメーカー対応ガイドカメラの公開 C API（Phase 1、Phase 2 でウィンドウ取り込みと SER を追加）。
+// マルチメーカー対応ガイドカメラの公開 C API（Phase 1、Phase 2 でウィンドウ取り込みと SER、Phase 3 で ISS の検出を追加）。
 // C# からは SynScanControl/GuideCameraDll.cs で P/Invoke する。構造体を変えたら両方を揃えること。
 //
 // ・カメラは「ID 文字列」で指定して開く（例 "QHY:QHY5III462C-xxxx"、"SVB:<シリアル>"、"SIM:0"）。
@@ -20,7 +20,7 @@
 #define GC_API extern "C" __declspec(dllimport)
 #endif
 
-#define GC_API_VERSION 2
+#define GC_API_VERSION 3
 
 // 戻り値（負の値はエラー）
 #define GC_OK                0
@@ -144,6 +144,78 @@ typedef struct GcWindowInfo {
 
 #pragma pack(pop)
 
+// ---- Phase 3: ISS の検出
+
+// 検出方式
+#define GC_DETECT_OFF      0
+#define GC_DETECT_POINT    1   // ガイド用: 点状で飽和した像（FR-V3）
+#define GC_DETECT_EXTENDED 2   // メイン用: 広がった像、向きが変わる。近い領域をまとめる（FR-V4）
+
+// 検出の状態
+#define GC_DET_NONE 0          // 見つからない（候補が条件を満たさない）
+#define GC_DET_OK   1          // 検出。信頼度が minConfidence 以上
+#define GC_DET_LOW  2          // 候補はあるが信頼度が低い（補正に使わないこと）
+
+// 信頼度を下げた、または候補を捨てた理由（GcDetection.flags のビット）
+#define GC_DETF_LOW_CONTRAST 0x0001  // 背景との差が小さい
+#define GC_DETF_AREA_SMALL   0x0002
+#define GC_DETF_AREA_LARGE   0x0004  // 月、建物の灯り、ドームの縁など
+#define GC_DETF_EDGE         0x0008  // 画面端に接している（見切れ）
+#define GC_DETF_JUMP         0x0010  // 予測位置から maxJump 以上離れている
+#define GC_DETF_SHAPE        0x0020  // 細長い（照準線、枠線、文字など）
+#define GC_DETF_AMBIGUOUS    0x0040  // 同程度の明るさの候補が他にもある（星など）
+#define GC_DETF_TOO_MANY     0x0080  // 閾値を超える画素が多すぎる（雲、薄明など）
+#define GC_DETF_REACQUIRE    0x0100  // 追跡していない（全画面から探し直している、または確認中）
+#define GC_DETF_DIM          0x0200  // 最大輝度が minPeak 未満（星など）
+#define GC_DETF_CONFIRMING   0x0400  // 見失った後の確認中（confirmFrames に達するまで LOW）
+
+#pragma pack(push, 8)
+
+typedef struct GcDetectParams {
+	int mode;              // GC_DETECT_*
+	int minArea;           // 領域の最小画素数（ビニング後）
+	int maxArea;           // 最大画素数。0 = 制限なし
+	int minContrast;       // 閾値の下限（背景からの輝度差、0〜255）
+	double sigma;          // 閾値 = 背景 + sigma × ノイズ（他の 2 条件と大きいほう）
+	double peakFraction;   // 閾値 = 背景 + peakFraction × (最大輝度 - 背景)
+	double maxJump;        // 予測位置からの移動量の上限（画素）。0 = 制限なし
+	int trackMargin;       // 追跡窓の余白（画素）。0 = 追跡せず毎回全画面
+	int lostFrames;        // これだけ続けて見失ったら全画面探索に戻る
+	int mergeDistance;     // この距離（画素）以内の領域を 1 つの像にまとめる（パネルの分離、照準線による分断）
+	int edgeMargin;        // 画面端からこの距離以内に接していたら見切れとみなす
+	double minConfidence;  // GC_DET_OK とする信頼度の下限（0〜1）
+	int minPeak;           // 像の最大輝度の下限（0〜255）。POINT では飽和に近い値にして星を除く
+	int confirmFrames;     // 見失った後、同じ場所にこれだけ続けて見えるまで OK にしない（誤検出で補正が動かないように）
+	int reserved[6];
+} GcDetectParams;
+
+typedef struct GcDetection {
+	long long frameNo;     // 対応するフレーム（gc_GetFrame の frameNo と同じ）
+	long long utcFileTime;
+	double qpcMs;          // フレームの取得時刻
+	int status;            // GC_DET_*
+	int flags;             // GC_DETF_*
+	// 以下は選んだ候補の値。status が NONE でも、捨てた候補があれば最も明るいものの値が入る（原因の確認用）
+	double x, y;           // 重心（フレームの画素座標。画素 i の中心が i + 0.5）
+	double fullX, fullY;   // 重心（ビニング前の全画面座標。照準点と同じ座標系）
+	double confidence;     // 0〜1
+	int area;              // 画素数
+	int peak;              // 最大輝度
+	double flux;           // Σ(輝度 - 背景)
+	double background;
+	double noise;
+	double threshold;
+	int bboxX, bboxY, bboxW, bboxH;  // 外接矩形（フレームの画素座標）
+	int searchFull;        // 1: 全画面を探した、0: 追跡窓だけ探した
+	int candidates;        // 閾値を超えた領域の数
+	double procMs;         // 検出にかかった時間（NFR-5）
+	int frameWidth, frameHeight;
+	int roiX, roiY, bin;   // このフレームの ROI（ビニング後の座標）
+	int reserved[4];
+} GcDetection;
+
+#pragma pack(pop)
+
 GC_API int gc_GetApiVersion(void);
 
 // SDK の DLL を探すフォルダを追加する（既定は本 DLL のフォルダ）。列挙の前に呼ぶ。
@@ -195,6 +267,26 @@ GC_API int gc_EnumerateWindows(GcWindowInfo* list, int maxCount);
 // ROI を変えてフレームの大きさが変わると、それ以降のフレームは録画しない（recordDropped に数える）。
 GC_API int gc_StartRecord(int handle, const wchar_t* path);
 GC_API int gc_StopRecord(int handle);
+
+// ---- Phase 3
+
+// 方式ごとの既定値を params に入れる。
+GC_API int gc_GetDefaultDetectParams(int mode, GcDetectParams* params);
+
+// 取得したフレームごとに、取得スレッドで検出する（mode = GC_DETECT_OFF か NULL で止める）。
+// 検出結果はフレームと同時に公開されるので、gc_GetFrame で得たフレームの結果は必ず取れる。
+// 設定を変えたとき、ROI やフレームの大きさが変わったときは追跡をやり直す。
+GC_API int gc_SetDetect(int handle, const GcDetectParams* params);
+// 追跡を捨てて、次のフレームは全画面から探す。
+GC_API int gc_ResetDetect(int handle);
+// afterFrameNo より新しい検出結果（最新のもの）を out に入れる。waitMs まで待つ。
+// 戻り値: 1 = 取得、0 = タイムアウト（検出が止まっているときも 0）、負 = エラー。
+GC_API int gc_GetDetection(int handle, GcDetection* out, long long afterFrameNo, int waitMs);
+
+// 外部から渡した 8bit 1 チャンネルの画像で検出だけ行う（追跡なし、毎回全画面）。試験や他の入力用。
+// stride は 1 行のバイト数。out の roiX/roiY/bin は 0/0/1、fullX/fullY は x/y と同じ。
+GC_API int gc_DetectImage(const GcDetectParams* params, const unsigned char* image, int width, int height,
+	int stride, GcDetection* out);
 
 // 呼び出したスレッドで直近に起きたエラーの説明（UTF-8）。戻り値は文字数。
 GC_API int gc_GetLastError(char* buffer, int bufferSize);

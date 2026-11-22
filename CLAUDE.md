@@ -7,6 +7,7 @@ SVBONY カメラ、SynScan 望遠鏡（ASCOM）、SatelliteTracker を操作す�
 - 進行中の開発計画（ISS 追尾の自動センタリング、マルチメーカーカメラ対応）: [docs/PLAN_ISS_AUTOGUIDE.md](docs/PLAN_ISS_AUTOGUIDE.md)
 - 実運用システム（SatelliteTracker / SynScan Pro / PreviSat）の調査結果: [docs/RESEARCH_TRACKING_SYSTEM.md](docs/RESEARCH_TRACKING_SYSTEM.md)
 - 映像入力基盤（新 C API `gc_*`、QHY / SVBONY / 模擬カメラ、ウィンドウ取り込み、SER 録画・再生、試験コンソール `tools/GuideCamTest/`）: [docs/GUIDE_CAMERA.md](docs/GUIDE_CAMERA.md)
+- ISS の検出（Phase 3、`GcDetect.cpp`、取得スレッドで検出、画面の重ね表示と CSV ログ、動画での評価結果）: [docs/ISS_DETECTOR.md](docs/ISS_DETECTOR.md)
 - Phase 0 実機試験（MoveAxis、V-1〜V-6）の手順と試験ツール `tools/SynScanProbe/`: [docs/TEST_V1_MOVEAXIS.md](docs/TEST_V1_MOVEAXIS.md)
 - `関連資料/` は実運用中の第三者アプリとデータ。参照のみで、変更しない。
 

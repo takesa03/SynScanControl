@@ -219,6 +219,8 @@ public:
 		ResizeBuffers();
 		int sw = 0, sh = 0;
 		if (cam_->GetSourceSize(sw, sh)) { sourceW_ = sw; sourceH_ = sh; }
+		curRoi_ = cam_->GetRoi();
+		DefaultDetectParams(GC_DETECT_OFF, detParams_);
 	}
 	~CameraSession() { Close(); }
 
@@ -257,6 +259,11 @@ public:
 			if (live) c.StopStream();
 			int e = c.SetRoi(r2);
 			*out = c.GetRoi();
+			{
+				std::lock_guard<std::mutex> d(detMtx_);
+				curRoi_ = *out;
+				detResetReq_ = true;
+			}
 			ResizeBuffers();
 			if (live) {
 				int e2 = c.StartStream();
@@ -312,6 +319,34 @@ public:
 	}
 
 	std::string RecordError() { return recorder_.Error(); }
+
+	// ---- 検出（Phase 3）
+	void SetDetect(const GcDetectParams& p) {
+		{
+			std::lock_guard<std::mutex> d(detMtx_);
+			detParams_ = p;
+			detGen_++;
+		}
+		if (p.mode == GC_DETECT_OFF) {
+			std::lock_guard<std::mutex> lk(fMtx_);
+			detValid_ = false;
+		}
+	}
+
+	void ResetDetect() {
+		std::lock_guard<std::mutex> d(detMtx_);
+		detResetReq_ = true;
+	}
+
+	int GetDetection(GcDetection* out, long long after, int waitMs) {
+		std::unique_lock<std::mutex> lk(fMtx_);
+		auto ready = [&] { return closing_ || (detValid_ && detLatest_.frameNo > after); };
+		if (waitMs > 0) fCv_.wait_for(lk, std::chrono::milliseconds(waitMs), ready);
+		if (closing_) return GC_ERR_HANDLE;
+		if (!ready()) return 0;
+		*out = detLatest_;
+		return 1;
+	}
 
 	void SetFpsLimit(double fps) { fpsLimit_.store(fps < 0 ? 0 : fps); }
 
@@ -450,6 +485,8 @@ private:
 					nextDue = (nextDue == 0 || t1 - nextDue > iv) ? t1 + iv : nextDue + iv;
 				}
 				recorder_.Push(write_.data(), info); // 録画中でなければ何もしない
+				GcDetection det;
+				bool haveDet = Detect(info, det);
 				{
 					std::lock_guard<std::mutex> lk(fMtx_);
 					if (readyUnread_) skipped_++;
@@ -458,6 +495,11 @@ private:
 					readyInfo_ = info;
 					readyValid_ = true;
 					readyUnread_ = true;
+					if (haveDet) {
+						det.frameNo = info.frameNo;
+						detLatest_ = det;
+						detValid_ = true;
+					}
 					captured_++;
 					window_.push_back(Sample{ t1, info.sdkMs });
 					Prune(t1);
@@ -482,6 +524,33 @@ private:
 		timeEndPeriod(1);
 	}
 
+	// 取得スレッドで呼ぶ。検出が止まっているか、8bit 1 チャンネルでなければ false。
+	bool Detect(const GcFrameInfo& info, GcDetection& det) {
+		Roi roi;
+		{
+			std::lock_guard<std::mutex> d(detMtx_);
+			if (detGen_ != detGenApplied_) {
+				detector_.SetParams(detParams_);
+				detGenApplied_ = detGen_;
+				detResetReq_ = false;
+			}
+			if (detResetReq_) { detector_.Reset(); detResetReq_ = false; }
+			roi = curRoi_;
+		}
+		if (detector_.Params().mode == GC_DETECT_OFF) return false;
+		if (info.bpp != 8 || info.channels != 1 || info.width <= 0 || info.height <= 0) return false;
+		detector_.Process(write_.data(), info.width, info.height, info.width, det);
+		det.utcFileTime = info.utcFileTime;
+		det.qpcMs = info.qpcMs;
+		int bin = roi.bin < 1 ? 1 : roi.bin;
+		det.roiX = roi.x;
+		det.roiY = roi.y;
+		det.bin = bin;
+		det.fullX = (roi.x + det.x) * bin;
+		det.fullY = (roi.y + det.y) * bin;
+		return true;
+	}
+
 	std::string id_, vendor_;
 	std::unique_ptr<ICamera> cam_;
 
@@ -503,6 +572,16 @@ private:
 	std::atomic<double> fpsLimit_{ 0 };
 	std::atomic<int> sourceW_{ 0 }, sourceH_{ 0 };
 	Recorder recorder_;
+
+	// 検出。detMtx_ は設定の受け渡しだけ、detector_ は取得スレッドだけが触る。結果は fMtx_ で守る
+	std::mutex detMtx_;
+	GcDetectParams detParams_ = {};
+	int detGen_ = 0, detGenApplied_ = -1;
+	bool detResetReq_ = false;
+	Roi curRoi_;
+	Detector detector_;
+	GcDetection detLatest_ = {};
+	bool detValid_ = false;
 };
 
 // ------------------------------------------------------------------ レジストリ
@@ -824,4 +903,55 @@ GC_API int gc_StopRecord(int handle) {
 	std::string e = s->RecordError();
 	if (!e.empty()) t_lastError = e;
 	return r;
+}
+
+// ------------------------------------------------------------------ Phase 3
+
+GC_API int gc_GetDefaultDetectParams(int mode, GcDetectParams* params) {
+	if (!params) return Fail(GC_ERR_ARG, "params が null");
+	if (mode < GC_DETECT_OFF || mode > GC_DETECT_EXTENDED) return Fail(GC_ERR_ARG, "検出方式が不正");
+	DefaultDetectParams(mode, *params);
+	return GC_OK;
+}
+
+GC_API int gc_SetDetect(int handle, const GcDetectParams* params) {
+	GcDetectParams p;
+	if (params) {
+		if (params->mode < GC_DETECT_OFF || params->mode > GC_DETECT_EXTENDED) return Fail(GC_ERR_ARG, "検出方式が不正");
+		p = *params;
+	} else {
+		DefaultDetectParams(GC_DETECT_OFF, p);
+	}
+	auto s = Find(handle);
+	if (!s) return GC_ERR_HANDLE;
+	s->SetDetect(p);
+	return GC_OK;
+}
+
+GC_API int gc_ResetDetect(int handle) {
+	auto s = Find(handle);
+	if (!s) return GC_ERR_HANDLE;
+	s->ResetDetect();
+	return GC_OK;
+}
+
+GC_API int gc_GetDetection(int handle, GcDetection* out, long long afterFrameNo, int waitMs) {
+	if (!out) return Fail(GC_ERR_ARG, "out が null");
+	auto s = Find(handle);
+	if (!s) return GC_ERR_HANDLE;
+	return s->GetDetection(out, afterFrameNo, waitMs);
+}
+
+GC_API int gc_DetectImage(const GcDetectParams* params, const unsigned char* image, int width, int height,
+	int stride, GcDetection* out) {
+	if (!params || !image || !out) return Fail(GC_ERR_ARG, "引数が null");
+	if (width <= 0 || height <= 0 || stride < width) return Fail(GC_ERR_ARG, "画像の大きさが不正");
+	if (params->mode < GC_DETECT_OFF || params->mode > GC_DETECT_EXTENDED) return Fail(GC_ERR_ARG, "検出方式が不正");
+	Detector d;
+	d.SetParams(*params);
+	d.Process(image, width, height, stride, *out);
+	out->bin = 1;
+	out->fullX = out->x;
+	out->fullY = out->y;
+	return GC_OK;
 }

@@ -114,6 +114,43 @@ private:
 
 std::wstring Widen(const std::string& utf8);
 
+// ISS の検出（GcDetect.cpp）。追跡の状態を持つ。呼び出しは 1 スレッドから。
+void DefaultDetectParams(int mode, GcDetectParams& p);
+
+class Detector {
+public:
+	Detector();
+	// 設定を変えると追跡をやり直す。
+	void SetParams(const GcDetectParams& p);
+	const GcDetectParams& Params() const { return p_; }
+	void Reset();
+	// 8bit 1 チャンネルの画像で検出する。out のフレーム情報（frameNo、時刻、ROI、full 座標）は呼び出し側で入れる。
+	void Process(const uint8_t* img, int width, int height, int stride, GcDetection& out);
+
+	// 内部で使う型（GcDetect.cpp）
+	struct Blob;
+	struct Run { int y, x0, x1, label; };
+
+private:
+	struct Window { int x0, y0, x1, y1; };
+	bool Search(const uint8_t* img, int w, int h, int stride, const Window& win, bool full, GcDetection& out,
+		bool& touchesWindow);
+
+	GcDetectParams p_;
+	int lastW_ = 0, lastH_ = 0;
+	bool tracking_ = false;
+	bool wasTracking_ = false;
+	int missed_ = 0;
+	double px_ = 0, py_ = 0, vx_ = 0, vy_ = 0;
+	int lastBw_ = 0, lastBh_ = 0;
+	int pending_ = 0;            // 見失った後、続けて見えた回数
+	double pendX_ = 0, pendY_ = 0;
+	// 作業領域（毎フレームの確保を避ける）
+	std::vector<Run> runs_;
+	std::vector<int> parent_;
+	std::vector<int> prevRow_, curRow_;
+};
+
 // 共通ユーティリティ（GcEngine.cpp）
 // searchDirs の順に dllName を探して読み込む。見つからなければ通常の DLL 検索順で読み込む。
 HMODULE LoadSdkLibrary(const std::vector<std::wstring>& searchDirs, const wchar_t* dllName,

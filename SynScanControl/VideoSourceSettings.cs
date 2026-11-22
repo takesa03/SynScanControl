@@ -31,6 +31,9 @@ namespace SynScanControl
         public bool HasAim;
         public double AimX, AimY;
         public double? ExposureUs, Gain, UsbTraffic, PlaySpeed;
+        /// <summary>ISS の検出（Phase 3）。DetectParams は "minArea=3;sigma=6" の形（GcDetectParams のフィールド名）。</summary>
+        public bool DetectOn;
+        public string DetectParams;
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private static Dictionary<string, VideoSourceSettings> cache;
@@ -141,6 +144,8 @@ namespace SynScanControl
                 case "gain": Gain = D(v); break;
                 case "usb": UsbTraffic = D(v); break;
                 case "play_speed": PlaySpeed = D(v); break;
+                case "detect_on": DetectOn = I(v) != 0; break;
+                case "detect_params": DetectParams = v; break;
             }
         }
 
@@ -161,6 +166,8 @@ namespace SynScanControl
                 if (s.Gain.HasValue) sb.AppendLine(string.Format(Inv, "gain={0}", s.Gain.Value));
                 if (s.UsbTraffic.HasValue) sb.AppendLine(string.Format(Inv, "usb={0}", s.UsbTraffic.Value));
                 if (s.PlaySpeed.HasValue) sb.AppendLine(string.Format(Inv, "play_speed={0}", s.PlaySpeed.Value));
+                if (s.DetectOn) sb.AppendLine("detect_on=1");
+                if (!string.IsNullOrEmpty(s.DetectParams)) sb.AppendLine("detect_params=" + s.DetectParams);
                 sb.AppendLine();
             }
             foreach (var kv in recent)

@@ -50,86 +50,9 @@ namespace SynScanControl
             trackBarGain.Value = int.Parse(Properties.Settings.Default.Gain);
             trackBarExposure.Value = int.Parse(Properties.Settings.Default.Exposure);
 
-            AddGuideCameraButton();
+            // U3: 映像・自動センタリング・パネルのボタンは外した（ISS 追尾パネルがアプリの本体。この画面はパネルの「その他…」で開く）
             DarkTheme.Apply(this);
         }
-
-        // ---- Phase 1〜2: 映像入力画面（FormGuideCamera）を開くボタン。ガイド用とメイン用を別々に開ける ----
-        private FormGuideCamera formGuideVideo, formMainVideo;
-        private FormAutoCenter formAutoCenter; // Phase 4
-
-        private void AddGuideCameraButton()
-        {
-            // textBoxSynScanInfo は下端に Anchor されているので、広げた分だけ縮めてボタンの場所を空ける
-            int y = ClientSize.Height + 4;
-            ClientSize = new System.Drawing.Size(Math.Max(ClientSize.Width, 510), ClientSize.Height + 36);
-            textBoxSynScanInfo.Height -= 36;
-            var buttonGuide = new Button
-            {
-                Text = "ガイド映像（新）…",
-                Location = new System.Drawing.Point(12, y),
-                Size = new System.Drawing.Size(150, 28),
-            };
-            var buttonMain = new Button
-            {
-                Text = "メイン映像（取り込み）…",
-                Location = new System.Drawing.Point(170, y),
-                Size = new System.Drawing.Size(170, 28),
-            };
-            var buttonAuto = new Button
-            {
-                Text = "自動センタリング…",
-                Location = new System.Drawing.Point(348, y),
-                Size = new System.Drawing.Size(150, 28),
-            };
-            buttonGuide.Click += (s, e) => ShowVideoForm(ref formGuideVideo, VideoRole.Guide);
-            buttonMain.Click += (s, e) => ShowVideoForm(ref formMainVideo, VideoRole.Main);
-            buttonAuto.Click += (s, e) =>
-            {
-                if (formAutoCenter == null || formAutoCenter.IsDisposed)
-                {
-                    formAutoCenter = new FormAutoCenter();
-                    formAutoCenter.Location = new System.Drawing.Point(Right, Top);
-                }
-                formAutoCenter.Show();
-                formAutoCenter.Activate();
-            };
-            // U2: ISS 追尾パネル（WPF）。接続・校正・映像源の設定は上の 3 つの画面で行う
-            ClientSize = new System.Drawing.Size(Math.Max(ClientSize.Width, 650), ClientSize.Height);
-            var buttonPanel = new Button
-            {
-                Text = "ISS 追尾パネル…",
-                Location = new System.Drawing.Point(506, y),
-                Size = new System.Drawing.Size(132, 28),
-            };
-            buttonPanel.Click += (s, e) => TrackingPanel.ShowPanel(
-                () => buttonAuto.PerformClick(), () => buttonGuide.PerformClick(), () => buttonMain.PerformClick());
-            foreach (var b in new[] { buttonGuide, buttonMain, buttonAuto, buttonPanel })
-            {
-                b.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-                Controls.Add(b);
-                b.BringToFront();
-            }
-            FormClosed += (s, e) =>
-            {
-                // パネルのプレビューのスレッドを先に止める（手動中なら rate 0 を送る）
-                TrackingPanel.CloseIfOpen();
-                // 自動補正を先に止める（rate 0 を送る）
-                if (formAutoCenter != null && !formAutoCenter.IsDisposed) formAutoCenter.Close();
-                if (formGuideVideo != null && !formGuideVideo.IsDisposed) formGuideVideo.Close();
-                if (formMainVideo != null && !formMainVideo.IsDisposed) formMainVideo.Close();
-                VideoSession.CloseAll(); // 画面を閉じた後も開いている映像源があれば閉じる
-                try { GuideCamera.Shutdown(); } catch (DllNotFoundException) { }
-            };
-        }
-
-        private static void ShowVideoForm(ref FormGuideCamera form, VideoRole role)
-        {
-            if (form == null || form.IsDisposed) form = new FormGuideCamera(role);
-            form.Show();
-            form.Activate();
-        }
-
 
         private void buttonTest_Click(object sender, EventArgs e)
         {

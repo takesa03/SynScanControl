@@ -3,7 +3,8 @@
 // 中身：異常のバナー、接続の状態、自動センタリングの ON/OFF とモード、ガイドとメインのプレビュー、手動の方向ボタン。
 // 処理は VideoSession と AutoCenterSession が持つ。このクラスは表示と入力だけ。
 // 追尾中にモーダルの MessageBox は出さない（異常や失敗はバナーで出す）。Esc で自動補正を OFF。
-// 接続・校正・映像源の設定は、いまの画面（自動センタリング、映像画面）で行う（U3 でセットアップにまとめる）。
+// 接続・校正・映像源の設定はセットアップ（FormSetup、「設定…」）で行う。
+// U3: このパネルがアプリの本体。閉じると（確認の後）アプリを終了する（PanelClosed を受けた Program が後始末をする）。
 using System;
 using System.Diagnostics;
 using System.Globalization;
@@ -29,12 +30,15 @@ namespace SynScanControl
         /// <summary>パネルが開いているか（開いていれば、異常はパネルのバナーで出す）。</summary>
         public static bool IsOpen { get { return instance != null; } }
 
-        /// <summary>パネルを開く（開いていれば前に出す）。引数は下の行のボタンで開く既存の画面。</summary>
-        public static void ShowPanel(Action openAutoCenter, Action openGuide, Action openMain)
+        /// <summary>パネルが閉じた（アプリを終了する合図）。</summary>
+        public static event Action PanelClosed;
+
+        /// <summary>パネルを開く（開いていれば前に出す）。引数は下の行のボタンで開く画面（セットアップ、旧メイン画面）。</summary>
+        public static void ShowPanel(Action openSetup, Action openOther)
         {
             if (instance == null)
             {
-                instance = new TrackingPanel(openAutoCenter, openGuide, openMain);
+                instance = new TrackingPanel(openSetup, openOther);
                 // WinForms のメッセージループの中で WPF のキー入力（Esc、Tab）を通す
                 System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(instance);
                 instance.Show();
@@ -46,9 +50,10 @@ namespace SynScanControl
             }
         }
 
+        /// <summary>確認を出さずに閉じる。</summary>
         public static void CloseIfOpen()
         {
-            if (instance != null) instance.Close();
+            if (instance != null) { instance.closeConfirmed = true; instance.Close(); }
         }
 
         // ---------------------------------------------------------------- 配色（DarkTheme と同じ値）
@@ -94,7 +99,8 @@ namespace SynScanControl
 
         // ---------------------------------------------------------------- 部品
 
-        private readonly Action openAutoCenter, openGuide, openMain;
+        private readonly Action openSetup, openOther;
+        private bool closeConfirmed;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
 
         private Border banner;
@@ -123,11 +129,10 @@ namespace SynScanControl
         private readonly Stopwatch fpsClock = Stopwatch.StartNew();
         private double fpsLastSec;
 
-        private TrackingPanel(Action openAutoCenter, Action openGuide, Action openMain)
+        private TrackingPanel(Action openSetup, Action openOther)
         {
-            this.openAutoCenter = openAutoCenter;
-            this.openGuide = openGuide;
-            this.openMain = openMain;
+            this.openSetup = openSetup;
+            this.openOther = openOther;
 
             Title = "ISS 追尾パネル";
             Background = BackBr;
@@ -150,6 +155,7 @@ namespace SynScanControl
             SourceInitialized += (s, e) => DarkTheme.DarkTitleBar(new WindowInteropHelper(this).Handle);
             PreviewKeyDown += OnPreviewKeyDown;
             Deactivated += (s, e) => EndManual(); // 押したままほかのウィンドウへ移ったら止める
+            Closing += OnClosing;
             Closed += OnClosed;
 
             feedGuide = new Feed(VideoRole.Guide, viewGuide, Dispatcher, 100); // 10 fps
@@ -305,9 +311,8 @@ namespace SynScanControl
             textCal = Text("", DimBr);
             textNotice = Text("", DimBr, 12);
             var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-            buttons.Children.Add(MakeButton("自動センタリング…", (s, e) => { if (openAutoCenter != null) openAutoCenter(); }));
-            buttons.Children.Add(MakeButton("ガイド映像…", (s, e) => { if (openGuide != null) openGuide(); }));
-            buttons.Children.Add(MakeButton("メイン映像…", (s, e) => { if (openMain != null) openMain(); }));
+            buttons.Children.Add(MakeButton("設定…", (s, e) => { if (openSetup != null) openSetup(); }));
+            buttons.Children.Add(MakeButton("その他…", (s, e) => { if (openOther != null) openOther(); }));
             var bottom = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
             var calRow = new DockPanel();
             DockPanel.SetDock(buttons, Dock.Right);
@@ -406,7 +411,7 @@ namespace SynScanControl
             var s = AutoCenterSession.Existing;
             if (s == null || !s.IsConnected)
             {
-                ShowBanner("接続していません。「自動センタリング…」で出力先に接続し、校正してください。", false);
+                ShowBanner("接続していません。「設定…」で出力先に接続し、校正してください。", false);
                 return;
             }
             if (s.AutoEnabled) s.SetAuto(false);
@@ -532,7 +537,7 @@ namespace SynScanControl
             if (s != null)
             {
                 string unused;
-                st = s.Poll(out unused); // 異常の通知は自分で mode の変化から拾う（自動センタリング画面と取り合わないように）
+                st = s.Poll(out unused); // 異常の通知は自分で mode の変化から拾う（セットアップの画面と取り合わないように）
             }
             else st.Mode = AcMode.Off;
 
@@ -633,6 +638,17 @@ namespace SynScanControl
 
         // ---------------------------------------------------------------- 閉じる
 
+        /// <summary>×で閉じるときは確認する（パネルを閉じるとアプリが終わるため）。</summary>
+        private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (closeConfirmed) return;
+            var r = MessageBox.Show(this,
+                "ISS 追尾パネルを閉じると、アプリを終了します。\n自動センタリングを止め（rate 0 を送り）、架台との接続と映像源を閉じます。\n\n終了しますか？",
+                "ISS 追尾パネル", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (r != MessageBoxResult.Yes) { e.Cancel = true; return; }
+            closeConfirmed = true;
+        }
+
         private void OnClosed(object sender, EventArgs e)
         {
             timer.Stop();
@@ -646,6 +662,8 @@ namespace SynScanControl
             feedGuide.Stop();
             feedMain.Stop();
             if (instance == this) instance = null;
+            var h = PanelClosed;
+            if (h != null) h();
         }
 
         // ================================================================ フレームの受け取り

@@ -126,11 +126,15 @@
     <Compile Include="VideoSession.cs" />
     <Compile Include="AutoCenterSession.cs" />
     <Compile Include="TrackingPanel.cs" />
-    <Compile Include="FormAutoCenter.cs">
+    <Compile Include="AutoCenterSetup.cs" />
+    <Compile Include="FormSetup.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="FormGuideCamera.cs">
+    <Compile Include="SetupDialogs.cs">
       <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="VideoSetupView.cs">
+      <SubType>UserControl</SubType>
     </Compile>
     <EmbeddedResource Include="FormMain.resx">
       <DependentUpon>FormMain.cs</DependentUpon>

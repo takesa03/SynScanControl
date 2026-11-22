@@ -11,6 +11,7 @@ SatelliteTracker で ISS を追尾しているあいだ、ガイド映像とメ�
 | `SynScanControl/MountCorrector.cs` | 出力先のインターフェース `IMountCorrector` と、その実装 2 つ。`SynScanAppClient`（案 C：SynScan Pro に UDP で `MoveAxis` を送る）と `SimMount`（模擬架台） |
 | `SynScanControl/SatelliteTrackerButtons.cs` | 案 A（FR-G10、予備）：SatelliteTracker の Slewing のオフセットボタンを押して補正する（§2.6） |
 | `SynScanControl/GuideController.cs` | 制御部。モード切替、校正、PI 制御、高度補正、手動優先（`ManualOverride`）、フェイルセーフ、CSV ログ。ほかに `DetectionBus`（検出結果の受け渡し）と `ISimView` |
+| `SynScanControl/AutoCenterSession.cs` | 画面を持たない処理部（U1、UI_REDESIGN.md §9）。制御部、出力先への接続、校正、ON/OFF、設定の保存。画面はこれを共有する |
 | `SynScanControl/FormAutoCenter.cs` | 操作画面。メイン画面の「自動センタリング…」から開く |
 | `SVBONY_DLL/GcSim.cpp` ほか | `gc_SimSetObject`（API 版 4）。SIM:0（点状の像）と SIM:1（広がった像、sigma 6 px）の点を、指定した位置に描かせる |
 | `tools/GuideCamTest/AutoCenterTest.cs` | `autocenter` コマンド。画面を使わずに閉ループ試験をする |

@@ -10,6 +10,7 @@
 SynScanControl.exe (C#)
  ├─ FormGuideCamera.cs      … 映像入力画面。メイン画面下の「ガイド映像（新）…」「メイン映像（取り込み）…」で、
  │                             役割ごとに 1 つずつ開く（同時に開ける）。ウィンドウ選択ダイアログ（WindowPickerDialog）も含む
+ ├─ VideoSession.cs         … 映像源 1 つ分の処理（開閉、設定の適用、ROI、照準点、検出、録画）。役割ごとに 1 つ。画面はこれを使う（U1）
  ├─ VideoSourceSettings.cs  … 映像源ごとの設定の保存（%APPDATA%\SynScanControl\video_sources.txt）
  └─ GuideCameraDll.cs       … P/Invoke 定義とラッパー GuideCamera（tools/GuideCamTest からもリンク）
         │ gc_*（GuideCameraApi.h、extern "C"、API 版 2）

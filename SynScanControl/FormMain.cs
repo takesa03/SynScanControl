@@ -106,6 +106,7 @@ namespace SynScanControl
                 if (formAutoCenter != null && !formAutoCenter.IsDisposed) formAutoCenter.Close();
                 if (formGuideVideo != null && !formGuideVideo.IsDisposed) formGuideVideo.Close();
                 if (formMainVideo != null && !formMainVideo.IsDisposed) formMainVideo.Close();
+                VideoSession.CloseAll(); // 画面を閉じた後も開いている映像源があれば閉じる
                 try { GuideCamera.Shutdown(); } catch (DllNotFoundException) { }
             };
         }

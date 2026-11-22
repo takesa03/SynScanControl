@@ -30,6 +30,9 @@ SynScanControl.sln
 │   ├── SvbonyDll.cs       SVBONYDLL.dll の P/Invoke 宣言と構造体
 │   ├── GuideCameraDll.cs  gc_* API の P/Invoke とラッパー（GuideCamera）
 │   ├── FormGuideCamera.cs 映像入力画面（ガイド用とメイン用。メイン画面下のボタンで開く）
+│   ├── VideoSession.cs    映像源 1 つ分の処理（画面から分けたもの。役割ごとに 1 つ）
+│   ├── AutoCenterSession.cs 自動センタリングの処理（制御部、接続、校正、設定の保存）
+│   ├── FormAutoCenter.cs  自動センタリングの画面
 │   ├── VideoSourceSettings.cs 映像源ごとの設定の保存（%APPDATA%\SynScanControl\video_sources.txt）
 │   ├── Ascom_util.cs      ASCOM 望遠鏡制御
 │   ├── SatelliteTracker_util.cs  SatelliteTracker の遠隔操作

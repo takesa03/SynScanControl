@@ -117,6 +117,8 @@
     <Compile Include="SatelliteTrackerButtons.cs" />
     <Compile Include="GuideController.cs" />
     <Compile Include="DarkTheme.cs" />
+    <Compile Include="VideoSession.cs" />
+    <Compile Include="AutoCenterSession.cs" />
     <Compile Include="FormAutoCenter.cs">
       <SubType>Form</SubType>
     </Compile>

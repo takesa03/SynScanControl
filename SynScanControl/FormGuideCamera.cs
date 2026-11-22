@@ -23,7 +23,7 @@ namespace SynScanControl
     /// ・プレビューは別スレッドで最新フレームだけを読み、表示 fps を抑える（既定 10 fps）。
     /// 画面はコードだけで組み立てている（デザイナーは使わない）。
     /// </summary>
-    public class FormGuideCamera : Form, ISimView
+    public class FormGuideCamera : Form
     {
         private readonly VideoRole role;
 
@@ -69,16 +69,21 @@ namespace SynScanControl
         private readonly Label labelStats = new Label { Dock = DockStyle.Bottom, Height = 68, Font = new Font("Consolas", 9) };
         private readonly System.Windows.Forms.Timer statsTimer = new System.Windows.Forms.Timer { Interval = 1000 };
 
-        private GuideCamera camera;
-        private VideoSourceSettings settings = new VideoSourceSettings();
+        // U1: 映像源の処理（開閉、設定、ROI、照準点、検出、録画）は VideoSession が持つ。この画面は表示と入力だけ
+        private readonly VideoSession session;
+        private GuideCamera camera { get { return session.Camera; } }
+        private VideoSourceSettings settings { get { return session.Settings; } }
+        private int roiX { get { return session.RoiX; } }
+        private int roiY { get { return session.RoiY; } }
+        private int roiW { get { return session.RoiW; } }
+        private int roiH { get { return session.RoiH; } }
+        private int roiBin { get { return session.Bin; } }
+
         private Thread previewThread;
         private volatile bool previewRun;
         private volatile int previewIntervalMs = 100;
         private bool updatingUi;
-        private readonly HashSet<GcControl> supported = new HashSet<GcControl>();
 
-        // 表示中フレームの ROI（オーバーレイの座標変換用。UI スレッドだけで使う）
-        private int roiX, roiY, roiW, roiH, roiBin = 1;
         private Size imageSize;
         // 領域選択
         private bool dragging;
@@ -93,17 +98,6 @@ namespace SynScanControl
         private int latencyCount;
         private readonly object latencyLock = new object();
 
-        // 検出（Phase 3）。結果は検出スレッドが全フレーム分受け取り、統計とログに使う
-        private Thread detectThread;
-        private volatile bool detectRun;
-        private readonly object detectLock = new object();
-        private int detOk, detLow, detNone;
-        private double detProcSum, detProcMax, detConfSum;
-        private GcDetection detLast;      // 検出スレッドが最後に受け取った結果（detectLock）
-        private bool hasDetLast;
-        private StreamWriter detLog;      // detectLock
-        private string detLogPath;
-        private double? logTargetX, logTargetY; // ログの誤差の目標（UI スレッドで更新、detectLock）
         // 表示中のフレームの検出結果（UI スレッドだけで使う）
         private GcDetection shownDet;
         private bool hasShownDet;
@@ -113,6 +107,7 @@ namespace SynScanControl
         public FormGuideCamera(VideoRole role)
         {
             this.role = role;
+            session = VideoSession.Get(role);
             Text = RoleName + "映像";
             ClientSize = new Size(1120, 760);
             StartPosition = FormStartPosition.CenterScreen;
@@ -143,8 +138,8 @@ namespace SynScanControl
             buttonSer.Click += (s, e) => PickSer();
             buttonOpen.Click += (s, e) => OpenSelected();
             buttonClose.Click += (s, e) => CloseCamera();
-            buttonStart.Click += (s, e) => Try(() => { camera.Start(); UpdateButtons(); });
-            buttonStop.Click += (s, e) => Try(() => { camera.Stop(); UpdateButtons(); });
+            buttonStart.Click += (s, e) => Try(() => session.Start());
+            buttonStop.Click += (s, e) => Try(() => session.Stop());
             buttonRecord.Click += (s, e) => ToggleRecord();
             checkDetect.CheckedChanged += (s, e) => OnDetectToggled();
             buttonDetectSettings.Click += (s, e) => EditDetectSettings();
@@ -161,17 +156,20 @@ namespace SynScanControl
             numFpsLimit.ValueChanged += (s, e) =>
             {
                 if (camera == null || updatingUi) return;
-                Try(() => camera.SetFpsLimit((double)numFpsLimit.Value));
-                settings.FpsLimit = (double)numFpsLimit.Value;
-                SaveSettings();
+                Try(() => session.SetFpsLimit((double)numFpsLimit.Value));
             };
             numPreviewFps.ValueChanged += (s, e) => previewIntervalMs = (int)(1000 / numPreviewFps.Value);
             statsTimer.Tick += (s, e) => UpdateStats();
+            // U1 では今までどおり、この画面を閉じると映像源も閉じる（セットアップと運用パネルに分ける U3 で見直す）
             FormClosing += (s, e) => CloseCamera();
-            lock (openForms) openForms[role] = this;
+            session.Opened += OnSessionOpened;
+            session.Closing += OnSessionClosing;
+            session.Changed += OnSessionChanged;
             FormClosed += (s, e) =>
             {
-                lock (openForms) { FormGuideCamera f; if (openForms.TryGetValue(role, out f) && f == this) openForms.Remove(role); }
+                session.Opened -= OnSessionOpened;
+                session.Closing -= OnSessionClosing;
+                session.Changed -= OnSessionChanged;
             };
 
             picture.Paint += OnPicturePaint;
@@ -187,6 +185,7 @@ namespace SynScanControl
             DarkTheme.Apply(this);
             UpdateButtons();
             Shown += (s, e) => ShowProviders();
+            if (session.IsOpen) OnSessionOpened(); // 映像源が既に開いていれば（別の画面から開いた場合）表示を始める
         }
 
         private string RoleName { get { return role == VideoRole.Main ? "メイン" : "ガイド"; } }
@@ -205,23 +204,14 @@ namespace SynScanControl
 
         private void FillRecent()
         {
-            foreach (var id in VideoSourceSettings.Recent(role.ToString()))
+            foreach (var id in session.Recent())
                 comboCameras.Items.Add(new SourceItem { Id = id, Label = "最近: " + Describe(id), IsCamera = IsCameraId(id) });
             if (comboCameras.Items.Count > 0) comboCameras.SelectedIndex = 0;
         }
 
-        private static bool IsCameraId(string id)
-        {
-            return !(id.StartsWith("WIN:") || id.StartsWith("SER:") || id.StartsWith("SIM:"));
-        }
+        private static bool IsCameraId(string id) { return VideoSession.IsCameraId(id); }
 
-        private static string Describe(string id)
-        {
-            if (id.StartsWith("WIN:title=")) return "ウィンドウ「" + id.Substring(10) + "」";
-            if (id.StartsWith("WIN:")) return "ウィンドウ " + id.Substring(4);
-            if (id.StartsWith("SER:")) return "SER " + Path.GetFileName(id.Substring(4));
-            return id;
-        }
+        private static string Describe(string id) { return VideoSession.Describe(id); }
 
         private void RefreshCameras()
         {
@@ -296,45 +286,55 @@ namespace SynScanControl
         {
             if (confirmCamera && MessageBox.Show(this, string.Format("{0} を開きます。\nSharpCap などが使用中のカメラではないことを確認してください。", Describe(id)),
                     RoleName + "映像", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-            CloseCamera();
-            Try(() =>
-            {
-                camera = new GuideCamera(id);
-                settings = VideoSourceSettings.Get(id);
-                LoadControls();
-                ApplySavedSettings();
-                cpuPrev = Process.GetCurrentProcess().TotalProcessorTime;
-                tPrev = clock.Elapsed.TotalMilliseconds;
-                updatingUi = true;
-                checkDetect.Checked = settings.DetectOn;
-                updatingUi = false;
-                ApplyDetect();
-                UpdateLogTarget();
-                StartPreview();
-                StartDetectThread();
-                statsTimer.Start();
-                VideoSourceSettings.AddRecent(role.ToString(), id);
-            });
+            Try(() => session.Open(id)); // 開けたら OnSessionOpened が呼ばれる
             UpdateButtons();
             picture.Invalidate();
         }
 
         private void CloseCamera()
         {
+            session.Close(); // 開いていれば OnSessionClosing が呼ばれる
+            UpdateButtons();
+        }
+
+        /// <summary>映像源が開いた（この画面から、または他の画面から）。表示を合わせ、プレビューを始める。</summary>
+        private void OnSessionOpened()
+        {
+            LoadControls();
+            cpuPrev = Process.GetCurrentProcess().TotalProcessorTime;
+            tPrev = clock.Elapsed.TotalMilliseconds;
+            labelWarn.Text = session.Warning;
+            StartPreview();
+            statsTimer.Start();
+            UpdateButtons();
+            picture.Invalidate();
+        }
+
+        /// <summary>映像源を閉じる直前。カメラを解放する前にプレビューのスレッドを止める。</summary>
+        private void OnSessionClosing()
+        {
             statsTimer.Stop();
             StopPreview();
-            StopDetectThread();
-            CloseDetectLog();
             hasShownDet = false;
-            if (camera != null)
-            {
-                try { camera.Dispose(); } catch { }
-                camera = null;
-            }
+            roiBeforeSelect = null; // 閉じるので ROI を元に戻さない
+            dragging = false;
             checkSelectRoi.Checked = false;
             checkAim.Checked = false;
             labelWarn.Text = "";
+        }
+
+        /// <summary>ROI・照準点・検出・ログ・録画・警告が変わった。</summary>
+        private void OnSessionChanged()
+        {
+            if (session.IsOpen)
+            {
+                updatingUi = true;
+                try { LoadRoi(); checkDetect.Checked = session.DetectOn; } finally { updatingUi = false; }
+                if (!session.DetectOn) hasShownDet = false;
+                labelWarn.Text = session.Warning;
+            }
             UpdateButtons();
+            picture.Invalidate();
         }
 
         private void UpdateButtons()
@@ -351,91 +351,50 @@ namespace SynScanControl
             checkDetect.Enabled = open;
             buttonDetectSettings.Enabled = open;
             buttonDetectLog.Enabled = open;
-            buttonDetectLog.Text = detLogPath != null ? "ログ停止" : "検出ログ…";
+            buttonDetectLog.Text = session.DetectLogPath != null ? "ログ停止" : "検出ログ…";
             foreach (Control c in new Control[] { numX, numY, numW, numH, numBin, buttonRoi, buttonRoiFull, numFpsLimit, checkSelectRoi, checkAim, buttonAimCenter })
                 DarkTheme.SetEnabled(c, open); // 数値欄は無効の代わりに読み取り専用（ダークモードで読めるように）
             // 映像源が対応していない制御項目は無効のままにする
-            DarkTheme.SetEnabled(numExposureMs, open && supported.Contains(GcControl.ExposureUs));
-            DarkTheme.SetEnabled(numGain, open && supported.Contains(GcControl.Gain));
-            DarkTheme.SetEnabled(numUsb, open && supported.Contains(GcControl.UsbTraffic));
-            DarkTheme.SetEnabled(numSpeed, open && supported.Contains(GcControl.PlaySpeed));
+            DarkTheme.SetEnabled(numExposureMs, open && session.Supports(GcControl.ExposureUs));
+            DarkTheme.SetEnabled(numGain, open && session.Supports(GcControl.Gain));
+            DarkTheme.SetEnabled(numUsb, open && session.Supports(GcControl.UsbTraffic));
+            DarkTheme.SetEnabled(numSpeed, open && session.Supports(GcControl.PlaySpeed));
         }
 
         // ---------------------------------------------------------------- 設定
 
         private void LoadControls()
         {
+            // 保存してあった設定は VideoSession.Open が映像源に設定済み。ここでは映像源の現在値を表示するだけ
             updatingUi = true;
-            supported.Clear();
             try
             {
                 var caps = camera.Caps;
                 numBin.Maximum = Math.Max(1, caps.maxBin);
                 LoadRoi();
+                numFpsLimit.Value = Clamp(numFpsLimit, (decimal)settings.FpsLimit);
                 LoadNumeric(GcControl.ExposureUs, numExposureMs, 0.001);
                 LoadNumeric(GcControl.Gain, numGain, 1);
                 LoadNumeric(GcControl.UsbTraffic, numUsb, 1);
                 LoadNumeric(GcControl.PlaySpeed, numSpeed, 1);
+                checkDetect.Checked = session.DetectOn;
                 Text = string.Format("{0}映像 - {1}（{2}x{3}、{4}）", RoleName, camera.Model, caps.maxWidth, caps.maxHeight,
                     caps.isColor != 0 ? "カラー " + (GcBayer)caps.bayer : "モノクロ");
             }
             finally { updatingUi = false; }
         }
 
-        /// <summary>保存してあった ROI、fps 上限、露出などを映像源に設定する。</summary>
-        private void ApplySavedSettings()
-        {
-            updatingUi = true;
-            try
-            {
-                numFpsLimit.Value = Clamp(numFpsLimit, (decimal)settings.FpsLimit);
-                camera.SetFpsLimit((double)numFpsLimit.Value);
-                if (settings.ExposureUs.HasValue && supported.Contains(GcControl.ExposureUs)) TrySet(GcControl.ExposureUs, settings.ExposureUs.Value);
-                if (settings.Gain.HasValue && supported.Contains(GcControl.Gain)) TrySet(GcControl.Gain, settings.Gain.Value);
-                if (settings.UsbTraffic.HasValue && supported.Contains(GcControl.UsbTraffic)) TrySet(GcControl.UsbTraffic, settings.UsbTraffic.Value);
-                if (settings.PlaySpeed.HasValue && supported.Contains(GcControl.PlaySpeed)) TrySet(GcControl.PlaySpeed, settings.PlaySpeed.Value);
-                LoadNumeric(GcControl.ExposureUs, numExposureMs, 0.001);
-                LoadNumeric(GcControl.Gain, numGain, 1);
-                LoadNumeric(GcControl.UsbTraffic, numUsb, 1);
-                LoadNumeric(GcControl.PlaySpeed, numSpeed, 1);
-            }
-            finally { updatingUi = false; }
-            if (settings.HasRoi)
-            {
-                try { camera.SetRoi(settings.RoiX, settings.RoiY, settings.RoiW, settings.RoiH, settings.Bin); }
-                catch (GuideCameraException ex) { labelWarn.Text = "保存してあった ROI を設定できません: " + ex.Message; }
-                updatingUi = true;
-                try { LoadRoi(); } finally { updatingUi = false; }
-            }
-            CheckSourceSize(camera.Caps.maxWidth, camera.Caps.maxHeight);
-        }
-
-        private void TrySet(GcControl c, double v)
-        {
-            try { camera.SetControl(c, v); } catch (GuideCameraException) { }
-        }
-
-        private void SaveSettings()
-        {
-            if (camera == null) return;
-            VideoSourceSettings.Put(camera.Id, settings);
-            UpdateLogTarget(); // 照準点・ROI が変わったら補正の目標もすぐ変える（Phase 4）
-        }
-
+        /// <summary>VideoSession の ROI を数値欄に出す（呼ぶ側で updatingUi を立てる）。</summary>
         private void LoadRoi()
         {
-            int x, y, w, h, b;
-            camera.GetRoi(out x, out y, out w, out h, out b);
-            numX.Value = Clamp(numX, x); numY.Value = Clamp(numY, y); numW.Value = Clamp(numW, w); numH.Value = Clamp(numH, h);
-            numBin.Value = Math.Min(numBin.Maximum, Math.Max(1, b));
-            roiX = x; roiY = y; roiW = w; roiH = h; roiBin = Math.Max(1, b);
+            numX.Value = Clamp(numX, roiX); numY.Value = Clamp(numY, roiY); numW.Value = Clamp(numW, roiW); numH.Value = Clamp(numH, roiH);
+            numBin.Value = Math.Min(numBin.Maximum, Math.Max(1, roiBin));
         }
 
         private void LoadNumeric(GcControl c, NumericUpDown n, double scale)
         {
             GcControlCaps cc;
             if (!camera.TryGetControlCaps(c, out cc)) return;
-            supported.Add(c);
             n.Minimum = (decimal)(cc.minValue * scale);
             n.Maximum = (decimal)Math.Max(cc.maxValue * scale, cc.minValue * scale + 1);
             decimal v = (decimal)(cc.value * scale);
@@ -445,45 +404,21 @@ namespace SynScanControl
         private void SetControl(GcControl c, double value)
         {
             if (camera == null || updatingUi) return;
-            Try(() => camera.SetControl(c, value));
-            switch (c)
-            {
-                case GcControl.ExposureUs: settings.ExposureUs = value; break;
-                case GcControl.Gain: settings.Gain = value; break;
-                case GcControl.UsbTraffic: settings.UsbTraffic = value; break;
-                case GcControl.PlaySpeed: settings.PlaySpeed = value; break;
-            }
-            SaveSettings();
+            Try(() => session.SetControl(c, value));
         }
 
-        /// <summary>ROI を設定し、実際に設定された値（倍数に丸めた値）を表示して保存する。</summary>
+        /// <summary>ROI を設定し、実際に設定された値（倍数に丸めた値）を表示して保存する（表示は OnSessionChanged）。</summary>
         private void ApplyRoi(int x, int y, int w, int h, int bin, bool save = true)
         {
             if (camera == null) return;
-            Try(() =>
-            {
-                camera.SetRoi(x, y, w, h, bin);
-                updatingUi = true;
-                try { LoadRoi(); } finally { updatingUi = false; }
-                if (!save) return;
-                var caps = camera.RefreshCaps();
-                settings.HasRoi = true;
-                settings.RoiX = roiX; settings.RoiY = roiY; settings.RoiW = roiW; settings.RoiH = roiH; settings.Bin = roiBin;
-                settings.SourceW = caps.maxWidth; settings.SourceH = caps.maxHeight;
-                SaveSettings();
-                labelWarn.Text = "";
-            });
+            Try(() => session.ApplyRoi(x, y, w, h, bin, save));
             picture.Invalidate();
         }
 
         /// <summary>ROI を決めたときと取り込み元の大きさが違えば知らせる（FR-M4）。</summary>
         private void CheckSourceSize(int w, int h)
         {
-            if (camera == null || !camera.IsWindowSource || settings.SourceW <= 0 || w <= 0) { labelWarn.Text = ""; return; }
-            labelWarn.Text = (w != settings.SourceW || h != settings.SourceH)
-                ? string.Format("ウィンドウの大きさが、領域を決めたとき（{0}x{1}）と違います（現在 {2}x{3}）。取り込み領域と表示倍率を確認してください。",
-                    settings.SourceW, settings.SourceH, w, h)
-                : "";
+            if (session.CheckSourceSize(w, h)) labelWarn.Text = session.Warning;
         }
 
         // ---------------------------------------------------------------- 領域選択と照準点
@@ -495,7 +430,7 @@ namespace SynScanControl
             {
                 checkAim.Checked = false;
                 // 映像が無いと選べないので、止まっていれば取得を始める
-                try { if (camera.GetStats().streaming == 0) { camera.Start(); UpdateButtons(); } } catch (Exception ex) { labelWarn.Text = ex.Message; }
+                try { if (!session.IsStreaming) session.Start(); } catch (Exception ex) { labelWarn.Text = ex.Message; }
                 // 全体を表示して選ばせる（ビニングはそのまま）
                 roiBeforeSelect = new[] { roiX, roiY, roiW, roiH, roiBin };
                 ApplyRoi(0, 0, 0, 0, roiBin, false);
@@ -527,10 +462,7 @@ namespace SynScanControl
             {
                 PointF p;
                 if (!ClientToImage(e.Location, out p)) return;
-                settings.HasAim = true;
-                settings.AimX = (roiX + p.X) * roiBin;
-                settings.AimY = (roiY + p.Y) * roiBin;
-                SaveSettings();
+                Try(() => session.SetAim((roiX + p.X) * roiBin, (roiY + p.Y) * roiBin));
                 checkAim.Checked = false;
                 picture.Invalidate();
             }
@@ -562,10 +494,7 @@ namespace SynScanControl
         private void SetAimToCenter()
         {
             if (camera == null) return;
-            settings.HasAim = true;
-            settings.AimX = (roiX + roiW / 2.0) * roiBin;
-            settings.AimY = (roiY + roiH / 2.0) * roiBin;
-            SaveSettings();
+            Try(() => session.SetAimToCenter());
             picture.Invalidate();
         }
 
@@ -645,18 +574,7 @@ namespace SynScanControl
         }
 
         /// <summary>補正の目標（全画面座標）。照準点があればそれ、メインで照準点が無ければ表示中の ROI の中心。</summary>
-        private bool GetTarget(out double tx, out double ty)
-        {
-            tx = ty = 0;
-            if (settings.HasAim) { tx = settings.AimX; ty = settings.AimY; return true; }
-            if (role == VideoRole.Main && roiW > 0 && roiH > 0)
-            {
-                tx = (roiX + roiW / 2.0) * roiBin;
-                ty = (roiY + roiH / 2.0) * roiBin;
-                return true;
-            }
-            return false;
-        }
+        private bool GetTarget(out double tx, out double ty) { return session.GetTarget(out tx, out ty); }
 
         /// <summary>検出結果の重ね表示（FR-V2）: 外接矩形、重心、目標からの誤差ベクトル、数値。</summary>
         private void DrawDetection(Graphics g, float scale, PointF off)
@@ -703,181 +621,43 @@ namespace SynScanControl
 
         // ---------------------------------------------------------------- 検出（Phase 3）
 
-        private GcDetectMode DetectMode { get { return role == VideoRole.Main ? GcDetectMode.Extended : GcDetectMode.Point; } }
-
-        /// <summary>保存してある設定（無ければ既定値）。不正な値が保存されていたら既定値に戻す。</summary>
-        private GcDetectParams CurrentDetectParams()
-        {
-            var p = GuideCamera.DefaultDetectParams(DetectMode);
-            try { return p.With(settings.DetectParams); }
-            catch (ArgumentException) { return p; }
-            catch (FormatException) { return p; }
-        }
-
-        private void ApplyDetect()
-        {
-            if (camera == null) return;
-            var p = checkDetect.Checked ? CurrentDetectParams() : GuideCamera.DefaultDetectParams(GcDetectMode.Off);
-            Try(() => camera.SetDetect(p));
-            if (!checkDetect.Checked) hasShownDet = false;
-            lock (detectLock) { detOk = detLow = detNone = 0; detProcSum = detProcMax = detConfSum = 0; hasDetLast = false; }
-            picture.Invalidate();
-        }
-
         private void OnDetectToggled()
         {
             if (camera == null || updatingUi) return;
-            settings.DetectOn = checkDetect.Checked;
-            SaveSettings();
-            ApplyDetect();
+            bool on = checkDetect.Checked;
+            Try(() => session.DetectOn = on);
         }
 
         private void EditDetectSettings()
         {
             if (camera == null) return;
-            var defaults = GuideCamera.DefaultDetectParams(DetectMode);
-            using (var dlg = new DetectSettingsDialog(RoleName, CurrentDetectParams(), defaults))
+            using (var dlg = new DetectSettingsDialog(RoleName, session.DetectParams, session.DefaultDetectParams))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                settings.DetectParams = dlg.Result.ToText();
-                SaveSettings();
-                ApplyDetect();
+                Try(() => session.SetDetectParams(dlg.Result));
             }
         }
 
         private void ToggleDetectLog()
         {
             if (camera == null) return;
-            if (detLogPath != null) { CloseDetectLog(); UpdateButtons(); return; }
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SynScanControl", "logs");
+            if (session.DetectLogPath != null) { session.StopDetectLog(); return; }
+            string dir = VideoSession.LogDir;
             Directory.CreateDirectory(dir);
             using (var dlg = new SaveFileDialog
             {
                 Filter = "CSV ファイル (*.csv)|*.csv",
                 InitialDirectory = dir,
-                FileName = string.Format("detect_{0}_{1:yyyyMMdd_HHmmss}.csv", role == VideoRole.Main ? "main" : "guide", DateTime.Now),
+                FileName = session.DefaultDetectLogName,
                 Title = "検出ログ",
             })
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                Try(() =>
-                {
-                    var w = new StreamWriter(dlg.FileName, false, new UTF8Encoding(true));
-                    w.WriteLine("# " + Describe(camera.Id) + "  " + RoleName + "  検出設定 " + CurrentDetectParams().ToText());
-                    w.WriteLine(GcDetection.CsvHeader);
-                    lock (detectLock) { detLog = w; }
-                    detLogPath = dlg.FileName;
-                });
-            }
-            UpdateLogTarget();
-            UpdateButtons();
-        }
-
-        private void CloseDetectLog()
-        {
-            lock (detectLock)
-            {
-                if (detLog != null) { try { detLog.Dispose(); } catch { } detLog = null; }
-            }
-            detLogPath = null;
-        }
-
-        /// <summary>ログに書く誤差の目標を、現在の照準点・ROI から決め直す（UI スレッド）。</summary>
-        private void UpdateLogTarget()
-        {
-            double tx, ty;
-            bool ok = GetTarget(out tx, out ty);
-            lock (detectLock) { logTargetX = ok ? tx : (double?)null; logTargetY = ok ? ty : (double?)null; }
-        }
-
-        private void StartDetectThread()
-        {
-            detectRun = true;
-            detectThread = new Thread(DetectLoop) { IsBackground = true, Name = "DetectResults" };
-            detectThread.Start();
-        }
-
-        private void StopDetectThread()
-        {
-            detectRun = false;
-            if (detectThread != null) { detectThread.Join(1000); detectThread = null; }
-        }
-
-        /// <summary>検出結果を全フレーム分受け取り、統計を数え、ログに書く。</summary>
-        private void DetectLoop()
-        {
-            var cam = camera;
-            long last = 0;
-            while (detectRun)
-            {
-                GcDetection d;
-                try
-                {
-                    if (!cam.GetDetection(out d, last, 300)) continue;
-                }
-                catch (ObjectDisposedException) { return; }
-                catch (Exception) { Thread.Sleep(200); continue; }
-                last = d.frameNo;
-                bool hasTarget;
-                double tx, ty;
-                lock (detectLock)
-                {
-                    hasTarget = logTargetX.HasValue && logTargetY.HasValue;
-                    tx = hasTarget ? logTargetX.Value : 0;
-                    ty = hasTarget ? logTargetY.Value : 0;
-                    if (d.Status == GcDetStatus.Ok) { detOk++; detConfSum += d.confidence; }
-                    else if (d.Status == GcDetStatus.Low) detLow++;
-                    else detNone++;
-                    detProcSum += d.procMs;
-                    detProcMax = Math.Max(detProcMax, d.procMs);
-                    detLast = d;
-                    hasDetLast = true;
-                    if (detLog != null)
-                    {
-                        try { detLog.WriteLine(d.ToCsv(logTargetX, logTargetY)); }
-                        catch (IOException) { try { detLog.Dispose(); } catch { } detLog = null; }
-                    }
-                }
-                // Phase 4: 自動センタリングの制御部へ渡す（この検出スレッドで呼ぶ。重い処理はしないこと）
-                DetectionBus.Publish(role, d, hasTarget, tx, ty);
-            }
-        }
-
-        // ---------------------------------------------------------------- Phase 4 との接点
-
-        private static readonly Dictionary<VideoRole, FormGuideCamera> openForms = new Dictionary<VideoRole, FormGuideCamera>();
-
-        /// <summary>役割ごとに開いている画面（無ければ null）。どのスレッドからでも呼べる。</summary>
-        public static FormGuideCamera Find(VideoRole role)
-        {
-            lock (openForms)
-            {
-                FormGuideCamera f;
-                return openForms.TryGetValue(role, out f) ? f : null;
+                Try(() => session.StartDetectLog(dlg.FileName));
             }
         }
 
         public VideoRole Role { get { return role; } }
-
-        /// <summary>補正の目標（全画面座標）。どのスレッドからでも呼べる。</summary>
-        public bool TryGetTarget(out double tx, out double ty)
-        {
-            lock (detectLock)
-            {
-                tx = logTargetX ?? 0; ty = logTargetY ?? 0;
-                return logTargetX.HasValue && logTargetY.HasValue;
-            }
-        }
-
-        /// <summary>模擬カメラの点の位置を指定する（模擬架台から）。模擬カメラが開いていなければ false。</summary>
-        public bool TrySimSetObject(double x, double y, double sigma, double amplitude, int visible)
-        {
-            var cam = camera;
-            if (cam == null || !cam.IsSimulator) return false;
-            try { return cam.SimSetObject(x, y, sigma, amplitude, visible); }
-            catch (ObjectDisposedException) { return false; }
-            catch (GuideCameraException) { return false; }
-        }
 
         // ---------------------------------------------------------------- 録画
 
@@ -886,24 +666,24 @@ namespace SynScanControl
             if (camera == null) return;
             Try(() =>
             {
-                if (camera.GetStats().recording != 0)
+                if (session.IsRecording)
                 {
-                    camera.StopRecord();
+                    session.StopRecord();
                 }
                 else
                 {
-                    string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "SynScanControl");
+                    string dir = VideoSession.RecordDir;
                     Directory.CreateDirectory(dir);
                     using (var dlg = new SaveFileDialog
                     {
                         Filter = "SER ファイル (*.ser)|*.ser",
                         InitialDirectory = dir,
-                        FileName = string.Format("{0}_{1:yyyyMMdd_HHmmss}.ser", role == VideoRole.Main ? "main" : "guide", DateTime.Now),
+                        FileName = session.DefaultRecordName,
                         Title = "録画ファイル",
                     })
                     {
                         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                        camera.StartRecord(dlg.FileName);
+                        session.StartRecord(dlg.FileName);
                     }
                 }
             });
@@ -1028,8 +808,8 @@ namespace SynScanControl
                     st.streaming != 0 ? "取得中" : "停止中", st.fps, st.fpsLimit > 0 ? st.fpsLimit.ToString("0") : "なし",
                     st.framesCaptured, st.framesSkipped, st.sdkDropped < 0 ? "-" : st.sdkDropped.ToString(), st.errors,
                     st.avgSdkMs, avg, max, camera.IsWindowSource ? "（画面表示から）" : "", cpuPct, Environment.ProcessorCount,
-                    roiX, roiY, roiW, roiH, roiBin, src + rec) + "\r\n" + DetectStatsLine();
-                UpdateLogTarget();
+                    roiX, roiY, roiW, roiH, roiBin, src + rec) + "\r\n" + session.TakeDetectStatsLine();
+                session.UpdateTarget();
                 if (camera.IsWindowSource && st.sourceWidth > 0) CheckSourceSize(st.sourceWidth, st.sourceHeight);
                 // 録画が止まった（書き込みエラーなど）ときのボタン表示
                 if ((st.recording != 0) != (buttonRecord.Text == "録画停止")) UpdateButtons();
@@ -1038,29 +818,6 @@ namespace SynScanControl
             {
                 labelStats.Text = ex.Message;
             }
-        }
-
-        /// <summary>直近 1 秒の検出の内訳と処理時間（FR-V8、NFR-5）。読んだら数え直す。</summary>
-        private string DetectStatsLine()
-        {
-            if (!checkDetect.Checked) return "検出 停止中";
-            int ok, low, none; double procSum, procMax, confSum; GcDetection last; bool has; bool logging;
-            lock (detectLock)
-            {
-                ok = detOk; low = detLow; none = detNone; procSum = detProcSum; procMax = detProcMax; confSum = detConfSum;
-                last = detLast; has = hasDetLast; logging = detLog != null;
-                detOk = detLow = detNone = 0; detProcSum = detProcMax = detConfSum = 0;
-            }
-            int n = ok + low + none;
-            string pos = "";
-            double tx, ty;
-            if (has && last.Status != GcDetStatus.None)
-                pos = GetTarget(out tx, out ty)
-                    ? string.Format("  最新 ({0:0.0}, {1:0.0}) 誤差 ({2:+0.0;-0.0}, {3:+0.0;-0.0})", last.fullX, last.fullY, last.fullX - tx, last.fullY - ty)
-                    : string.Format("  最新 ({0:0.0}, {1:0.0})", last.fullX, last.fullY);
-            string log = detLogPath != null ? (logging ? "  ログ " + Path.GetFileName(detLogPath) : "  ログ 書き込みエラーで停止") : "";
-            return string.Format("検出 {0}/秒  OK {1}  低信頼 {2}  なし {3}  信頼度 {4:0.00}  処理 平均 {5:0.00} 最大 {6:0.00} ms{7}{8}",
-                n, ok, low, none, ok > 0 ? confSum / ok : 0, n > 0 ? procSum / n : 0, procMax, pos, log);
         }
 
         // ---------------------------------------------------------------- 部品

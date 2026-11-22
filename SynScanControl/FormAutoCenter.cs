@@ -18,7 +18,9 @@ namespace SynScanControl
         private readonly NumericUpDown numPort = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = 11881, Width = 70 };
         private readonly Button buttonConnect = new Button { Text = "接続", Width = 70 };
         private readonly Button buttonDisconnect = new Button { Text = "切断", Width = 70 };
-        private readonly Label labelConn = new Label { AutoSize = true, Padding = new Padding(0, 6, 0, 0) };
+        private readonly NumericUpDown numButtonRate = new NumericUpDown { Minimum = 0.001m, Maximum = 5, DecimalPlaces = 4, Increment = 0.01m, Value = 0.1m, Width = 80 };
+        private readonly CheckBox checkAltQuery = new CheckBox { Text = "高度は SynScan Pro に問い合わせる（FR-G4）", AutoSize = true, Checked = true };
+        private readonly Label labelConn =new Label { AutoSize = true, Padding = new Padding(0, 6, 0, 0) };
 
         private readonly Button buttonCalGuide = new Button { Text = "ガイドを校正", Width = 110 };
         private readonly Button buttonCalMain = new Button { Text = "メインを校正", Width = 110 };
@@ -61,16 +63,17 @@ namespace SynScanControl
             MinimumSize = new Size(640, 400);
             StartPosition = FormStartPosition.Manual;
 
-            comboOutput.Items.AddRange(new object[] { "SynScan Pro (UDP)", "模擬架台" });
+            comboOutput.Items.AddRange(new object[] { "SynScan Pro (UDP)", "模擬架台", "SatelliteTracker ボタン (案A)" });
             comboOutput.SelectedIndex = 0;
 
             var rowConn = Row(Cap("出力"), comboOutput, Cap("ホスト"), textHost, Cap("ポート"), numPort, buttonConnect, buttonDisconnect, labelConn);
+            var rowButtons = Row(Cap("案A: ボタンの速さ [deg/s]"), numButtonRate, checkAltQuery);
             var rowCal = Row(buttonCalGuide, buttonCalMain, buttonCalAbort);
             var rowCalG = Row(Cap("ガイド:"), labelCalGuide);
             var rowCalM = Row(Cap("メイン:"), labelCalMain);
             var rowAuto = Row(checkAuto, buttonParams, buttonSim, buttonLog);
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Padding = new Padding(4) };
-            top.Controls.AddRange(new Control[] { rowConn, rowCal, rowCalG, rowCalM, rowAuto });
+            top.Controls.AddRange(new Control[] { rowConn, rowButtons, rowCal, rowCalG, rowCalM, rowAuto });
             Controls.Add(labelStatus);
             Controls.Add(top);
 
@@ -98,6 +101,7 @@ namespace SynScanControl
         // ---------------------------------------------------------------- 接続
 
         private bool IsSim { get { return comboOutput.SelectedIndex == 1; } }
+        private bool IsButtons { get { return comboOutput.SelectedIndex == 2; } }
 
         private void Connect()
         {
@@ -107,6 +111,19 @@ namespace SynScanControl
                 if (IsSim)
                 {
                     mount = new SimMount(simParams, r => FormGuideCamera.Find(r));
+                }
+                else if (IsButtons)
+                {
+                    // 案 A: SatelliteTracker のボタン。高度は（つながれば）SynScan Pro に問い合わせるだけ
+                    SatelliteTracker_util.FindSatelliteTracker();
+                    if (SatelliteTracker_util.LeftButton == IntPtr.Zero) return; // 見つからない旨は FindSatelliteTracker が表示済み
+                    SynScanAppClient q = null;
+                    if (checkAltQuery.Checked)
+                    {
+                        q = new SynScanAppClient(textHost.Text.Trim(), (int)numPort.Value);
+                        if (q.Probe() == null) { q.Dispose(); q = null; lastMessage = "SynScan Pro に応答がないので、高度補正なしで動かします"; }
+                    }
+                    mount = new SatelliteTrackerButtons((double)numButtonRate.Value, 200, 20, q);
                 }
                 else
                 {
@@ -242,6 +259,7 @@ namespace SynScanControl
             bool cal = controller.Calibrating, auto = controller.Enabled;
             comboOutput.Enabled = !conn;
             textHost.Enabled = numPort.Enabled = !conn && !IsSim;
+            numButtonRate.Enabled = checkAltQuery.Enabled = !conn && IsButtons;
             buttonConnect.Enabled = !conn;
             buttonDisconnect.Enabled = conn && !cal;
             buttonCalGuide.Enabled = buttonCalMain.Enabled = conn && !cal && !auto;
@@ -327,7 +345,9 @@ namespace SynScanControl
                     string k = line.Substring(0, i).Trim(), v = line.Substring(i + 1).Trim();
                     switch (k)
                     {
-                        case "output": comboOutput.SelectedIndex = v == "sim" ? 1 : 0; break;
+                        case "output": comboOutput.SelectedIndex = v == "sim" ? 1 : v == "buttons" ? 2 : 0; break;
+                        case "button_rate": decimal br; if (decimal.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out br) && br >= numButtonRate.Minimum && br <= numButtonRate.Maximum) numButtonRate.Value = br; break;
+                        case "alt_query": checkAltQuery.Checked = v != "0"; break;
                         case "host": textHost.Text = v; break;
                         case "port": decimal port; if (decimal.TryParse(v, out port) && port >= 1 && port <= 65535) numPort.Value = port; break;
                         case "params": controller.Params = ControllerParams.FromText(v); break;
@@ -349,7 +369,9 @@ namespace SynScanControl
                 Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
                 var lines = new List<string>
                 {
-                    "output=" + (IsSim ? "sim" : "udp"),
+                    "output=" + (IsSim ? "sim" : IsButtons ? "buttons" : "udp"),
+                    "button_rate=" + numButtonRate.Value.ToString(CultureInfo.InvariantCulture),
+                    "alt_query=" + (checkAltQuery.Checked ? "1" : "0"),
                     "host=" + textHost.Text.Trim(),
                     "port=" + numPort.Value.ToString(CultureInfo.InvariantCulture),
                     "params=" + controller.Params.ToText(),

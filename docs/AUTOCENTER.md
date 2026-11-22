@@ -9,12 +9,13 @@ SatelliteTracker で ISS を追尾しているあいだ、ガイド映像とメ�
 | ファイル | 役割 |
 |---|---|
 | `SynScanControl/MountCorrector.cs` | 出力先のインターフェース `IMountCorrector` と、その実装 2 つ。`SynScanAppClient`（案 C：SynScan Pro に UDP で `MoveAxis` を送る）と `SimMount`（模擬架台） |
+| `SynScanControl/SatelliteTrackerButtons.cs` | 案 A（FR-G10、予備）：SatelliteTracker の Slewing のオフセットボタンを押して補正する（§2.6） |
 | `SynScanControl/GuideController.cs` | 制御部。モード切替、校正、PI 制御、高度補正、手動優先（`ManualOverride`）、フェイルセーフ、CSV ログ。ほかに `DetectionBus`（検出結果の受け渡し）と `ISimView` |
 | `SynScanControl/FormAutoCenter.cs` | 操作画面。メイン画面の「自動センタリング…」から開く |
 | `SVBONY_DLL/GcSim.cpp` ほか | `gc_SimSetObject`（API 版 4）。SIM:0（点状の像）と SIM:1（広がった像、sigma 6 px）の点を、指定した位置に描かせる |
 | `tools/GuideCamTest/AutoCenterTest.cs` | `autocenter` コマンド。画面を使わずに閉ループ試験をする |
 
-- 制御部が使うのは「軸ごとの角速度指令」だけです。案 A（SatelliteTracker のボタン操作、FR-G10）は、`IMountCorrector` を実装すれば追加できます。
+- 制御部が使うのは「軸ごとの角速度指令」だけです。出力先（案 C、案 A、模擬架台）は画面の「出力」で切り替えます。制御部は変わりません。
 - 本アプリが送る動作コマンドは `MoveAxis` だけです。それ以外に送るのは問い合わせの `ServerVersion` と `AzimuthAltitudeGet` です。
 
 ## 2. 制御
@@ -72,6 +73,19 @@ SatelliteTracker で ISS を追尾しているあいだ、ガイド映像とメ�
 - 動かしていない軸には 0 を送りません。0 を送ること自体が追尾に影響するかどうかは、V-1 で確認する項目だからです。
 - 方向ボタン（ASCOM と SatelliteTracker の両方）の MouseDown では、まず `ManualOverride.Begin()` を同期して呼び、自動補正の rate を 0 にします。手動の指令を送るのはその後です。
 
+### 2.6 案 A：SatelliteTracker のボタン
+
+V-1 が成立しない（追尾中の `MoveAxis` が重ならない）ときの予備の経路です。SatelliteTracker の追尾は SatelliteTracker 自身が続け、本アプリは既存の `SatelliteTracker_util` を使って、Slewing の方向ボタンに WM_LBUTTONDOWN/UP を送ります。
+
+- **対応**：軸 0 は右（+）と左（−）、軸 1 は上（+）と下（−）。実際の向きや反転は校正で吸収されるので、この対応が逆でも動きます。
+- **角速度の作り方**：ボタンは押している間だけ、SatelliteTracker で選んだ速度段階の一定速度で動きます。そこで周期 200 ms ごとに「押す時間 = |rate| / ボタンの速さ × 200 ms」だけ押します（PWM）。20 ms より短い押下は次の周期に持ち越すので、平均の角速度は指令どおりになります。指令がボタンの速さ以上なら押しっぱなしにします。
+- **ボタンの速さ [deg/s]**：画面に入力します。SatelliteTracker で選んでいる速度段階の速さです。速度段階と deg/s の対応（V-3）はまだ分からないので、仮の値で構いません。校正が実際の倍率を測るので、値がずれていても制御はできます。条件は、制御設定の角速度の上限と校正の角速度より大きくすることです。それより小さいと指令が頭打ちになります。
+- **速度段階**：本アプリは変えません。SatelliteTracker 側で選んでおき、校正の後は変えないでください（変えたら校正し直し）。
+- **高度補正**：「高度は SynScan Pro に問い合わせる」を ON にすると、`AzimuthAltitudeGet`（問い合わせだけ）で高度を読みます。応答が無ければ高度補正なしで動きます。
+- **止め方**：OFF・切断・終了・手動操作のときは、4 つのボタンをすべて離します（WM_LBUTTONUP）。
+- **分解能**：案 C より粗くなります（周期 200 ms、最短 20 ms の押下）。精密モードでは、ボタンの速さを遅い段階にするほど細かく補正できます。
+- **未確認**：実際の SatelliteTracker に対しては、まだ動かしていません。ボタンを見つける処理は既存の `FindSatelliteTracker` です。
+
 ## 3. 使い方
 
 1. 「ガイド映像（新）…」と「メイン映像（取り込み）…」を開き、ISS 検出を ON にします。ガイドには照準点を設定します（ISS がこの点に来るとメインの中心に入る位置）。
@@ -107,7 +121,8 @@ GuideCamTest autocenter --seconds 90 [--sim TimeErrorSec=0.3,HideFromSec=75] [--
 
 ## 5. 未確認と次の作業
 
-- **V-1**：追尾中の `MoveAxis` が重なるかどうか。TEST_V1_MOVEAXIS.md の手順で確認します。成立しなければ案 A を実装します。
+- **V-1**：追尾中の `MoveAxis` が重なるかどうか。TEST_V1_MOVEAXIS.md の手順で確認します。成立しなければ案 A（実装済み、§2.6）を使います。
+- 案 A の実機確認：SatelliteTracker のボタンを本当に押せるか、PWM で滑らかに動くか、速度段階の速さ（V-3）。
 - **V-5**：架台の反応の遅れ。結果に合わせて Kp を調整します。
 - 実機の恒星または遠景で校正と閉ループを試す。そのあと SatelliteTracker の試験開始時刻機能で模擬パスを試す（Phase 4 の完了条件）。
 - 応答の書式（`Ok,MoveAxis` など）を実機で確認する。

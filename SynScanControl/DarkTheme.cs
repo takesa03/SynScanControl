@@ -44,7 +44,8 @@ namespace SynScanControl
             if (form.IsHandleCreated) DarkTitleBar(form.Handle);
         }
 
-        private static void DarkTitleBar(IntPtr h)
+        /// <summary>タイトルバーを暗くする（WPF のパネルからも使う）。</summary>
+        internal static void DarkTitleBar(IntPtr h)
         {
             int on = 1;
             try

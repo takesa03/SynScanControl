@@ -34,3 +34,7 @@ using System.Runtime.InteropServices;
 // [assembly: AssemblyVersion("1.0.*")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
+
+// U2: WPF のパネルを開いたときに、プロセスの DPI の扱いを WPF が変えないようにする
+// （既存の WinForms 画面は DPI 非対応のまま。変わると開いている画面の大きさが変わる）
+[assembly: System.Windows.Media.DisableDpiAwareness]

@@ -94,7 +94,17 @@ namespace SynScanControl
                 formAutoCenter.Show();
                 formAutoCenter.Activate();
             };
-            foreach (var b in new[] { buttonGuide, buttonMain, buttonAuto })
+            // U2: ISS 追尾パネル（WPF）。接続・校正・映像源の設定は上の 3 つの画面で行う
+            ClientSize = new System.Drawing.Size(Math.Max(ClientSize.Width, 650), ClientSize.Height);
+            var buttonPanel = new Button
+            {
+                Text = "ISS 追尾パネル…",
+                Location = new System.Drawing.Point(506, y),
+                Size = new System.Drawing.Size(132, 28),
+            };
+            buttonPanel.Click += (s, e) => TrackingPanel.ShowPanel(
+                () => buttonAuto.PerformClick(), () => buttonGuide.PerformClick(), () => buttonMain.PerformClick());
+            foreach (var b in new[] { buttonGuide, buttonMain, buttonAuto, buttonPanel })
             {
                 b.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
                 Controls.Add(b);
@@ -102,6 +112,8 @@ namespace SynScanControl
             }
             FormClosed += (s, e) =>
             {
+                // パネルのプレビューのスレッドを先に止める（手動中なら rate 0 を送る）
+                TrackingPanel.CloseIfOpen();
                 // 自動補正を先に止める（rate 0 を送る）
                 if (formAutoCenter != null && !formAutoCenter.IsDisposed) formAutoCenter.Close();
                 if (formGuideVideo != null && !formGuideVideo.IsDisposed) formGuideVideo.Close();

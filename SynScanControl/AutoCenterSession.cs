@@ -33,6 +33,9 @@ namespace SynScanControl
             get { return current ?? (current = new AutoCenterSession()); }
         }
 
+        /// <summary>現在のセッション（無ければ null。作らない）。ISS 追尾パネルが使う。</summary>
+        public static AutoCenterSession Existing { get { return current; } }
+
         /// <summary>自動補正を止め（rate 0 を送る）、接続を切ってセッションを捨てる。次の Current で作り直す。</summary>
         public static void ShutdownCurrent()
         {

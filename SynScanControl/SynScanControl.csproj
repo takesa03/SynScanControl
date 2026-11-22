@@ -98,6 +98,12 @@
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xml" />
+    <!-- U2: ISS 追尾パネル（WPF、XAML なし） -->
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="WindowsFormsIntegration" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Ascom_util.cs" />
@@ -119,6 +125,7 @@
     <Compile Include="DarkTheme.cs" />
     <Compile Include="VideoSession.cs" />
     <Compile Include="AutoCenterSession.cs" />
+    <Compile Include="TrackingPanel.cs" />
     <Compile Include="FormAutoCenter.cs">
       <SubType>Form</SubType>
     </Compile>

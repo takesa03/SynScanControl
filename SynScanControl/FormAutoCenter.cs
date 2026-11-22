@@ -254,7 +254,8 @@ namespace SynScanControl
             string fault;
             var st = session.Poll(out fault);
             if (controller.Enabled != checkAuto.Checked) SetAutoCheck(controller.Enabled);
-            if (fault != null)
+            // ISS 追尾パネルが開いていれば、異常はパネルのバナーで出す（追尾中に MessageBox を出さない）
+            if (fault != null && !TrackingPanel.IsOpen)
             {
                 UpdateButtons();
                 MessageBox.Show(this, "自動補正を止めました: " + fault, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);

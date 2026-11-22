@@ -315,6 +315,8 @@ namespace SynScanControl
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_ResetDetect(int h);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_GetDetection(int h, ref GcDetection d, long afterFrameNo, int waitMs);
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_DetectImage(ref GcDetectParams p, byte[] image, int width, int height, int stride, ref GcDetection d);
+        // Phase 4
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int gc_SimSetObject(int h, double x, double y, double sigma, double amplitude, int visible);
 
         internal static string Str(byte[] b)
         {
@@ -593,6 +595,20 @@ namespace SynScanControl
             Check("gc_DetectImage", GuideCameraNative.gc_DetectImage(ref p, image, width, height, stride, ref d));
             return d;
         }
+
+        /// <summary>
+        /// 模擬カメラ（SIM:0 / SIM:1）の点を指定位置（全画面座標）に描かせる。visible: 1 = 描く、0 = 描かない、-1 = 既定の円運動。
+        /// 模擬カメラでなければ false。
+        /// </summary>
+        public bool SimSetObject(double x, double y, double sigma, double amplitude, int visible)
+        {
+            int r = GuideCameraNative.gc_SimSetObject(H, x, y, sigma, amplitude, visible);
+            if (r == -3) return false; // GC_ERR_UNSUPPORTED
+            Check("gc_SimSetObject", r);
+            return true;
+        }
+
+        public bool IsSimulator { get { return Id != null && Id.StartsWith("SIM:", StringComparison.OrdinalIgnoreCase); } }
 
         private int H
         {

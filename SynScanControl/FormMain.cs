@@ -55,6 +55,7 @@ namespace SynScanControl
 
         // ---- Phase 1〜2: 映像入力画面（FormGuideCamera）を開くボタン。ガイド用とメイン用を別々に開ける ----
         private FormGuideCamera formGuideVideo, formMainVideo;
+        private FormAutoCenter formAutoCenter; // Phase 4
 
         private void AddGuideCameraButton()
         {
@@ -72,12 +73,31 @@ namespace SynScanControl
                 Location = new System.Drawing.Point(170, y),
                 Size = new System.Drawing.Size(170, 28),
             };
+            var buttonAuto = new Button
+            {
+                Text = "自動センタリング…",
+                Location = new System.Drawing.Point(348, y),
+                Size = new System.Drawing.Size(150, 28),
+            };
             buttonGuide.Click += (s, e) => ShowVideoForm(ref formGuideVideo, VideoRole.Guide);
             buttonMain.Click += (s, e) => ShowVideoForm(ref formMainVideo, VideoRole.Main);
+            buttonAuto.Click += (s, e) =>
+            {
+                if (formAutoCenter == null || formAutoCenter.IsDisposed)
+                {
+                    formAutoCenter = new FormAutoCenter();
+                    formAutoCenter.Location = new System.Drawing.Point(Right, Top);
+                }
+                formAutoCenter.Show();
+                formAutoCenter.Activate();
+            };
             Controls.Add(buttonGuide);
             Controls.Add(buttonMain);
+            Controls.Add(buttonAuto);
             FormClosed += (s, e) =>
             {
+                // 自動補正を先に止める（rate 0 を送る）
+                if (formAutoCenter != null && !formAutoCenter.IsDisposed) formAutoCenter.Close();
                 if (formGuideVideo != null && !formGuideVideo.IsDisposed) formGuideVideo.Close();
                 if (formMainVideo != null && !formMainVideo.IsDisposed) formMainVideo.Close();
                 try { GuideCamera.Shutdown(); } catch (DllNotFoundException) { }
@@ -402,13 +422,16 @@ namespace SynScanControl
             }
         }
 
+        // 方向ボタンを押している間は自動センタリングを止める（FR-G6）。Begin は自動補正の rate 0 を送ってから戻る
         private void button_MouseDown(object sender, MouseEventArgs e)
         {
+            ManualOverride.Begin();
             Ascom_util.Move(((Button)sender).Tag.ToString());
         }
         private void button_MouseUp(object sender, MouseEventArgs e)
         {
-            Ascom_util.Move($"~{((Button)sender).Tag.ToString()}");
+            try { Ascom_util.Move($"~{((Button)sender).Tag.ToString()}"); }
+            finally { ManualOverride.End(); }
         }
 
 
@@ -419,12 +442,14 @@ namespace SynScanControl
 
         private void buttonSatellite_MouseDown(object sender, MouseEventArgs e)
         {
+            ManualOverride.Begin();
             SatelliteTracker_util.Move(((Button)sender).Tag.ToString());
         }
 
         private void buttonSatellite_MouseUp(object sender, MouseEventArgs e)
         {
-            SatelliteTracker_util.Move($"~{((Button)sender).Tag.ToString()}");
+            try { SatelliteTracker_util.Move($"~{((Button)sender).Tag.ToString()}"); }
+            finally { ManualOverride.End(); }
         }
 
         static bool isChangeSize = false;

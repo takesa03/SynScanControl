@@ -20,7 +20,7 @@
 #define GC_API extern "C" __declspec(dllimport)
 #endif
 
-#define GC_API_VERSION 3
+#define GC_API_VERSION 4
 
 // 戻り値（負の値はエラー）
 #define GC_OK                0
@@ -287,6 +287,14 @@ GC_API int gc_GetDetection(int handle, GcDetection* out, long long afterFrameNo,
 // stride は 1 行のバイト数。out の roiX/roiY/bin は 0/0/1、fullX/fullY は x/y と同じ。
 GC_API int gc_DetectImage(const GcDetectParams* params, const unsigned char* image, int width, int height,
 	int stride, GcDetection* out);
+
+// ---- Phase 4（閉ループ試験用）
+
+// 模擬カメラ（SIM:0 / SIM:1）の明るい点を、外部（模擬架台）から指定した位置に描かせる。
+// x, y はセンサー全画面の画素座標（画素 i の中心が i + 0.5）。sigma は広がり（画素）、amplitude は明るさ（背景からの増分）。
+// visible: 1 = 指定位置に描く、0 = 描かない（見失いの試験）、-1 = 既定の動き（円運動）に戻す。
+// 模擬カメラ以外では GC_ERR_UNSUPPORTED。
+GC_API int gc_SimSetObject(int handle, double x, double y, double sigma, double amplitude, int visible);
 
 // 呼び出したスレッドで直近に起きたエラーの説明（UTF-8）。戻り値は文字数。
 GC_API int gc_GetLastError(char* buffer, int bufferSize);

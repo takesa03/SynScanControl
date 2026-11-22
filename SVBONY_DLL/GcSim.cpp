@@ -1,11 +1,14 @@
-// GcSim.cpp
-// 模擬カメラ（ID "SIM:0"）。実機なしで取得経路・UI・負荷を試すために使う。
+﻿// GcSim.cpp
+// 模擬カメラ（ID "SIM:0" と "SIM:1"）。実機なしで取得経路・UI・負荷・閉ループ制御を試すために使う。
 // 1920x1080 の 8bit モノクロ。暗い背景にノイズを乗せ、明るい点（ISS の代わり）がゆっくり円を描いて動く。
+// SIM:0 はガイド向けの小さな点、SIM:1 はメイン向けの広がった像（sigma 6 px）。
 // フレーム間隔は露出時間（下限 1 ms）。ゲインで点の明るさ、オフセットで背景の明るさが変わる。
+// gc_SimSetObject で点の位置を外から与えると、円運動の代わりにその位置に描く（Phase 4 の模擬架台）。
 #include "pch.h"
 #include "GcCamera.h"
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 namespace gc {
 namespace {
@@ -14,9 +17,18 @@ const int SIM_W = 1920, SIM_H = 1080;
 
 class SimCamera : public ICamera {
 public:
-	SimCamera() {
+	explicit SimCamera(int index) : index_(index) {
 		Roi full; full.width = SIM_W; full.height = SIM_H;
 		SetRoi(full);
+	}
+
+	int SetSimObject(double x, double y, double sigma, double amplitude, int visible) override {
+		std::lock_guard<std::mutex> lk(objMtx_);
+		objMode_ = visible;
+		objX_ = x; objY_ = y;
+		objSigma_ = sigma > 0 ? sigma : 0;
+		objAmp_ = amplitude;
+		return GC_OK;
 	}
 	void Close() override {}
 
@@ -120,11 +132,22 @@ private:
 			s = s * 1664525u + 1013904223u;
 			buf[i] = (uint8_t)(bg + ((s >> 24) & 7));
 		}
-		// 点の位置（センサー座標）: 中心の周りを半径 300 px、周期 20 秒で回る
-		const double cx = SIM_W / 2.0 + 300.0 * cos(t * 2 * 3.14159265 / 20.0);
-		const double cy = SIM_H / 2.0 + 200.0 * sin(t * 2 * 3.14159265 / 20.0);
+		// 点の位置（センサー座標）: 既定は中心の周りを半径 300 px、周期 20 秒で回る
+		double cx = SIM_W / 2.0 + 300.0 * cos(t * 2 * 3.14159265 / 20.0);
+		double cy = SIM_H / 2.0 + 200.0 * sin(t * 2 * 3.14159265 / 20.0);
+		double sigma0 = index_ == 1 ? 6.0 : 2.5, amp = 40 + gain_ * 3;
+		{
+			std::lock_guard<std::mutex> lk(objMtx_);
+			if (objMode_ == 0) return; // 描かない
+			if (objMode_ == 1) {
+				// 外部指定の座標は画素中心が i + 0.5 なので、描画（画素中心 = 整数）に合わせて 0.5 引く
+				cx = objX_ - 0.5; cy = objY_ - 0.5;
+				if (objSigma_ > 0) sigma0 = objSigma_;
+				if (objAmp_ > 0) amp = objAmp_;
+			}
+		}
 		const double px = cx / bin - roi_.x, py = cy / bin - roi_.y;
-		const double sigma = 2.5 / bin, amp = 40 + gain_ * 3;
+		const double sigma = sigma0 / bin;
 		const int r = (int)(sigma * 4) + 1;
 		for (int y = (int)py - r; y <= (int)py + r; y++) {
 			if (y < 0 || y >= h) continue;
@@ -137,6 +160,10 @@ private:
 		}
 	}
 
+	int index_;
+	std::mutex objMtx_;
+	int objMode_ = -1;
+	double objX_ = 0, objY_ = 0, objSigma_ = 0, objAmp_ = 0;
 	Roi roi_;
 	double exposureUs_ = 33333, gain_ = 50, offset_ = 10;
 	bool streaming_ = false;
@@ -155,10 +182,12 @@ public:
 		DeviceEntry e;
 		e.id = "SIM:0"; e.model = "Simulator"; e.serial = "0"; e.native = "0";
 		out.push_back(e);
-		return 1;
+		e.id = "SIM:1"; e.model = "Simulator (extended)"; e.serial = "1"; e.native = "1";
+		out.push_back(e);
+		return 2;
 	}
-	std::unique_ptr<ICamera> Open(const DeviceEntry&, std::string&) override {
-		return std::unique_ptr<ICamera>(new SimCamera());
+	std::unique_ptr<ICamera> Open(const DeviceEntry& dev, std::string&) override {
+		return std::unique_ptr<ICamera>(new SimCamera(dev.native == "1" ? 1 : 0));
 	}
 };
 

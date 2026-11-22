@@ -55,6 +55,11 @@ public:
 	// 取り込み元の現在の大きさ（ウィンドウ取り込みで、ウィンドウの大きさが変わったことを知らせる）。
 	virtual bool GetSourceSize(int& width, int& height) { (void)width; (void)height; return false; }
 
+	// 模擬カメラだけが対応する（gc_SimSetObject）。取得スレッドと並行して呼ばれる。
+	virtual int SetSimObject(double x, double y, double sigma, double amplitude, int visible) {
+		(void)x; (void)y; (void)sigma; (void)amplitude; (void)visible; return GC_ERR_UNSUPPORTED;
+	}
+
 	const std::string& LastError() const { return lastError_; }
 
 protected:

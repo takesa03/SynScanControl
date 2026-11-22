@@ -10,6 +10,7 @@
 #include "pch.h"
 #include "GcCamera.h"
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -336,6 +337,11 @@ public:
 	void ResetDetect() {
 		std::lock_guard<std::mutex> d(detMtx_);
 		detResetReq_ = true;
+	}
+
+	// 模擬カメラは自前のロックで守るので、取得スレッドを止めずに呼べる
+	int SetSimObject(double x, double y, double sigma, double amplitude, int visible) {
+		return cam_->SetSimObject(x, y, sigma, amplitude, visible);
 	}
 
 	int GetDetection(GcDetection* out, long long after, int waitMs) {
@@ -954,4 +960,16 @@ GC_API int gc_DetectImage(const GcDetectParams* params, const unsigned char* ima
 	out->fullX = out->x;
 	out->fullY = out->y;
 	return GC_OK;
+}
+
+// ------------------------------------------------------------------ Phase 4
+
+GC_API int gc_SimSetObject(int handle, double x, double y, double sigma, double amplitude, int visible) {
+	if (visible < -1 || visible > 1) return Fail(GC_ERR_ARG, "visible は -1, 0, 1");
+	if (visible == 1 && !(std::isfinite(x) && std::isfinite(y))) return Fail(GC_ERR_ARG, "座標が不正");
+	auto s = Find(handle);
+	if (!s) return GC_ERR_HANDLE;
+	int r = s->SetSimObject(x, y, sigma, amplitude, visible);
+	if (r == GC_ERR_UNSUPPORTED) return Fail(r, "模擬カメラではありません");
+	return r;
 }

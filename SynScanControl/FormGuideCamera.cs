@@ -12,9 +12,6 @@ using System.Windows.Forms;
 
 namespace SynScanControl
 {
-    /// <summary>映像入力の役割。設定の「最近使った映像源」と表示の既定値を分ける。</summary>
-    public enum VideoRole { Guide, Main }
-
     /// <summary>
     /// 映像入力画面（Phase 1 のガイドカメラ画面を Phase 2 で拡張）。新しい C API（gc_*）で映像源を ID 指定で開く。
     /// ・映像源: カメラ（メーカーを問わず一覧から明示的に選ぶ）、ウィンドウ取り込み（SharpCap のプレビュー、動画プレーヤー）、SER ファイル再生。
@@ -26,7 +23,7 @@ namespace SynScanControl
     /// ・プレビューは別スレッドで最新フレームだけを読み、表示 fps を抑える（既定 10 fps）。
     /// 画面はコードだけで組み立てている（デザイナーは使わない）。
     /// </summary>
-    public class FormGuideCamera : Form
+    public class FormGuideCamera : Form, ISimView
     {
         private readonly VideoRole role;
 
@@ -171,6 +168,11 @@ namespace SynScanControl
             numPreviewFps.ValueChanged += (s, e) => previewIntervalMs = (int)(1000 / numPreviewFps.Value);
             statsTimer.Tick += (s, e) => UpdateStats();
             FormClosing += (s, e) => CloseCamera();
+            lock (openForms) openForms[role] = this;
+            FormClosed += (s, e) =>
+            {
+                lock (openForms) { FormGuideCamera f; if (openForms.TryGetValue(role, out f) && f == this) openForms.Remove(role); }
+            };
 
             picture.Paint += OnPicturePaint;
             picture.MouseDown += OnPictureMouseDown;
@@ -306,6 +308,7 @@ namespace SynScanControl
                 checkDetect.Checked = settings.DetectOn;
                 updatingUi = false;
                 ApplyDetect();
+                UpdateLogTarget();
                 StartPreview();
                 StartDetectThread();
                 statsTimer.Start();
@@ -415,6 +418,7 @@ namespace SynScanControl
         {
             if (camera == null) return;
             VideoSourceSettings.Put(camera.Id, settings);
+            UpdateLogTarget(); // 照準点・ROI が変わったら補正の目標もすぐ変える（Phase 4）
         }
 
         private void LoadRoi()
@@ -813,8 +817,13 @@ namespace SynScanControl
                 catch (ObjectDisposedException) { return; }
                 catch (Exception) { Thread.Sleep(200); continue; }
                 last = d.frameNo;
+                bool hasTarget;
+                double tx, ty;
                 lock (detectLock)
                 {
+                    hasTarget = logTargetX.HasValue && logTargetY.HasValue;
+                    tx = hasTarget ? logTargetX.Value : 0;
+                    ty = hasTarget ? logTargetY.Value : 0;
                     if (d.Status == GcDetStatus.Ok) { detOk++; detConfSum += d.confidence; }
                     else if (d.Status == GcDetStatus.Low) detLow++;
                     else detNone++;
@@ -828,7 +837,45 @@ namespace SynScanControl
                         catch (IOException) { try { detLog.Dispose(); } catch { } detLog = null; }
                     }
                 }
+                // Phase 4: 自動センタリングの制御部へ渡す（この検出スレッドで呼ぶ。重い処理はしないこと）
+                DetectionBus.Publish(role, d, hasTarget, tx, ty);
             }
+        }
+
+        // ---------------------------------------------------------------- Phase 4 との接点
+
+        private static readonly Dictionary<VideoRole, FormGuideCamera> openForms = new Dictionary<VideoRole, FormGuideCamera>();
+
+        /// <summary>役割ごとに開いている画面（無ければ null）。どのスレッドからでも呼べる。</summary>
+        public static FormGuideCamera Find(VideoRole role)
+        {
+            lock (openForms)
+            {
+                FormGuideCamera f;
+                return openForms.TryGetValue(role, out f) ? f : null;
+            }
+        }
+
+        public VideoRole Role { get { return role; } }
+
+        /// <summary>補正の目標（全画面座標）。どのスレッドからでも呼べる。</summary>
+        public bool TryGetTarget(out double tx, out double ty)
+        {
+            lock (detectLock)
+            {
+                tx = logTargetX ?? 0; ty = logTargetY ?? 0;
+                return logTargetX.HasValue && logTargetY.HasValue;
+            }
+        }
+
+        /// <summary>模擬カメラの点の位置を指定する（模擬架台から）。模擬カメラが開いていなければ false。</summary>
+        public bool TrySimSetObject(double x, double y, double sigma, double amplitude, int visible)
+        {
+            var cam = camera;
+            if (cam == null || !cam.IsSimulator) return false;
+            try { return cam.SimSetObject(x, y, sigma, amplitude, visible); }
+            catch (ObjectDisposedException) { return false; }
+            catch (GuideCameraException) { return false; }
         }
 
         // ---------------------------------------------------------------- 録画

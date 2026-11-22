@@ -48,6 +48,13 @@ internal static class Program
           --once 1            SER を先頭から最後まで 1 周だけ処理する（--play-speed 20 で速く回せる）
           --seconds、--roi、--fps-limit、--play-speed は run と同じ
 
+          GuideCamTest autocenter [オプション]    自動センタリングの閉ループ試験（Phase 4、SIM:0 + SIM:1 + 模擬架台）
+          --seconds <n>       自動センタリングを続ける秒数（既定 120。校正の時間は含まない）
+          --p name=value,...  制御設定の上書き（ControllerParams の名前。例 MainKp=1.2,GuideKi=0.3）
+          --sim name=value,...  模擬架台の設定（SimMountParams の名前。例 TimeErrorSec=0.2,HideFromSec=90）
+          --guide-aim x,y     ガイドの照準点（既定 900,500）
+          --csv <file>        制御ログ（CSV）
+
         注意: SharpCap が使用中のカメラは指定しないでください（メインカメラ Mars-C II など）。
         """;
 
@@ -97,6 +104,7 @@ internal static class Program
                 case "detect":
                     if (pos.Count < 2) { Console.Error.WriteLine("detect <ID>"); return 2; }
                     return Detect(pos[1], opt);
+                case "autocenter": return AutoCenterTest.Run(opt);
                 case "stress":
                     if (pos.Count < 2) { Console.Error.WriteLine("stress <カメラID>"); return 2; }
                     return Stress(pos[1], D(opt, "--seconds", 5));
@@ -431,6 +439,6 @@ internal static class Program
         try { return f().ToString(CultureInfo.InvariantCulture); } catch { return "-"; }
     }
 
-    private static double D(Dictionary<string, string> o, string k, double def) =>
+    internal static double D(Dictionary<string, string> o, string k, double def) =>
         o.TryGetValue(k, out var v) ? double.Parse(v, CultureInfo.InvariantCulture) : def;
 }

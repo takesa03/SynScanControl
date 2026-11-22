@@ -113,6 +113,11 @@
     <Compile Include="SvbonyDll.cs" />
     <Compile Include="GuideCameraDll.cs" />
     <Compile Include="VideoSourceSettings.cs" />
+    <Compile Include="MountCorrector.cs" />
+    <Compile Include="GuideController.cs" />
+    <Compile Include="FormAutoCenter.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="FormGuideCamera.cs">
       <SubType>Form</SubType>
     </Compile>

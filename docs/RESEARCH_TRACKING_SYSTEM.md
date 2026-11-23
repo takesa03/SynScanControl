@@ -180,7 +180,7 @@ STK 形式の 4 列 CSV（`Time (UTCG)`, `Range (km)`, `Right Ascen (deg)`, `Dec
 | V-3 | SatelliteTracker は **TCP で 11881 番**（SynScan App プロトコルの TCP/UDP 共通ポート）に接続する。11882 は別の「SynScan Communication Protocol」。ボタンは押下時に rate、離した時に rate 0 を 1 回ずつ送る（繰り返しなし）。速度段階 0〜9 は恒星時の 0.5、1、8、16、32、64、128、400、600、800 倍（段階 9 = 3.34 deg/s）。追尾中のボタン操作も追尾に重畳する |
 | V-4 | **オフセットは位置として保持・累積する。** 24 分角のパルスはそのまま残り、SatelliteTracker が元の軌道へ引き戻すことはない |
 | V-5 | 指令から動き出しまで約 10〜40 ms（`AzimuthAltitudeGet` で読んだ値、USB）。停止側も同程度。Wi-Fi は未測定 |
-| V-6 | 予備：NTP 同期後、架台時計 − PC UTC = +43 ms。PC 時刻そのものの確かさは未確認 |
+| V-6 | 架台時計は `SWMountClockGet` で Unix ms を返し、SatelliteTracker の同期後は PC − 17 ms とよくそろう。**ただし PC 時刻が NTP（3 サーバー）に対して約 0.2 s ずれていた**（最後の同期から約 1 時間 50 分）。0.2 s は ISS で約 11 分角。撮影直前の PC 再同期 → 架台時計の同期が必要 |
 | V-7 | 未実施 |
 
 その他：試験走行を開始すると、SynScan Pro は架台をパスの始点へ自動で導入する。追尾中も `TrackTrailPointsStatusGet` は 0 を返した（状態の意味は未確認）。

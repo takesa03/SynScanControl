@@ -2,10 +2,6 @@
 
 天体観測用アプリケーション。ガイドカメラの映像から ISS を検出し、SynScan 架台を自動で補正（自動センタリング）します。
 
-## システム構成図
-
-![SynScanControl System Architecture](概要.png)
-
 ## 機能
 
 - ガイドカメラ（QHY / SVBONY / 模擬）と、SharpCap のウィンドウ（メインカメラ）の取り込み

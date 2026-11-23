@@ -17,6 +17,8 @@ internal static class Program
           SynScanProbe [オプション]
         中継モード（SatelliteTracker ⇔ SynScan Pro の通信を記録）:
           SynScanProbe relay [--listen 11882] [--listen-host 127.0.0.1] [オプション]
+        TCP 中継モード（SatelliteTracker は SynScan Pro の TCP 11882 番に接続する）:
+          SynScanProbe relay --tcp [--listen 11883] [--port 11882] [オプション]
 
         オプション:
           --host <addr>        SynScan Pro のアドレス（既定 127.0.0.1）
@@ -85,8 +87,8 @@ internal static class Program
 
     private static int RunRelay(Options opt, ProbeLog log)
     {
-        var server = new IPEndPoint(Resolve(opt.Host), opt.Port);
-        var listen = new IPEndPoint(Resolve(opt.ListenHost), opt.ListenPort);
+        var server = new IPEndPoint(Resolve(opt.Host), opt.Port ?? (opt.Tcp ? 11882 : 11881));
+        var listen = new IPEndPoint(Resolve(opt.ListenHost), opt.ListenPort ?? (opt.Tcp ? 11883 : 11882));
         if (listen.Equals(server))
         {
             log.Error("中継の待ち受けと SynScan Pro が同じアドレス・ポートです");
@@ -94,7 +96,8 @@ internal static class Program
         }
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-        new UdpRelay(listen, server, log).Run(cts.Token);
+        if (opt.Tcp) new TcpRelay(listen, server, log).Run(cts.Token);
+        else new UdpRelay(listen, server, log).Run(cts.Token);
         log.Info("中継終了");
         return 0;
     }
@@ -103,7 +106,7 @@ internal static class Program
 
     private static int RunProbe(Options opt, ProbeLog log)
     {
-        using var client = new SynScanClient(opt.Host, opt.Port, opt.TimeoutMs, opt.Suffix, log);
+        using var client = new SynScanClient(opt.Host, opt.Port ?? 11881, opt.TimeoutMs, opt.Suffix, log);
         using var guard = new MotionGuard(client, log, opt.MaxRate, opt.MoveTimeoutSec);
         log.Info($"接続先 {client.Server}（UDP）、応答待ち {opt.TimeoutMs} ms、|rate| 上限 {opt.MaxRate} deg/s");
 
@@ -320,7 +323,8 @@ internal static class Program
     {
         public string Mode = "probe";
         public string Host = "127.0.0.1";
-        public int Port = 11881;
+        public int? Port;
+        public bool Tcp;
         public int TimeoutMs = 1000;
         public string Suffix = "";
         public double MaxRate = 1.0;
@@ -330,7 +334,7 @@ internal static class Program
         public string? Exec;
         public string? Script;
         public string ListenHost = "127.0.0.1";
-        public int ListenPort = 11882;
+        public int? ListenPort;
         public bool ShowUsage;
 
         public static Options Parse(string[] args)
@@ -342,6 +346,7 @@ internal static class Program
                 switch (args[i].ToLowerInvariant())
                 {
                     case "relay": o.Mode = "relay"; break;
+                    case "--tcp": o.Tcp = true; break;
                     case "--host": o.Host = Next(); break;
                     case "--port": o.Port = Int(Next()); break;
                     case "--timeout": o.TimeoutMs = Int(Next()); break;

@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -19,13 +17,14 @@ public sealed class UdpRelay
     private readonly IPEndPoint _server;
     private readonly ProbeLog _log;
     private readonly ConcurrentDictionary<IPEndPoint, UdpClient> _upstreams = new();
-    private readonly (long ticks, double rate)?[] _moveStart = new (long, double)?[2];
+    private readonly MoveAxisTally _tally;
 
     public UdpRelay(IPEndPoint listen, IPEndPoint server, ProbeLog log)
     {
         _listen = listen;
         _server = server;
         _log = log;
+        _tally = new MoveAxisTally(log);
     }
 
     public void Run(CancellationToken ct)
@@ -48,7 +47,7 @@ public sealed class UdpRelay
             var up = _upstreams.GetOrAdd(client, c => CreateUpstream(c, front, ct));
             var text = Encoding.ASCII.GetString(data);
             _log.Write("C2S", Visible(text), peer: client.ToString());
-            AnalyzeMoveAxis(text);
+            _tally.Analyze(text);
             try { up.Send(data, data.Length); }
             catch (Exception ex) { _log.Error($"転送失敗: {ex.Message}"); }
         }
@@ -78,27 +77,6 @@ public sealed class UdpRelay
         th.Start();
         _log.Info($"新しいクライアント: {client}");
         return up;
-    }
-
-    private void AnalyzeMoveAxis(string text)
-    {
-        var f = text.TrimEnd('\r', '\n', '\0').Split(',');
-        if (f.Length < 3 || !f[0].Trim().Equals("MoveAxis", StringComparison.OrdinalIgnoreCase)) return;
-        if (!int.TryParse(f[1], out var axis) || axis is not (0 or 1)) return;
-        if (!double.TryParse(f[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var rate)) return;
-        var now = Stopwatch.GetTimestamp();
-        var start = _moveStart[axis];
-        if (rate != 0)
-        {
-            if (start == null || start.Value.rate != rate) _moveStart[axis] = (now, rate);
-        }
-        else if (start != null)
-        {
-            var ms = Stopwatch.GetElapsedTime(start.Value.ticks, now).TotalMilliseconds;
-            var deg = start.Value.rate * ms / 1000.0;
-            _log.Info($"集計 axis {axis}: rate {start.Value.rate} deg/s を {ms:0} ms → 指令上の移動量 {deg * 60:0.00} 分角");
-            _moveStart[axis] = null;
-        }
     }
 
     private static string Visible(string s) =>

@@ -236,6 +236,15 @@ SharpCap Pro 4.1（Mars-C II、プレビュー約 76 fps、録画なし）のウ
 - 「カメラ一覧更新」を押したときも、前回のカメラが一覧にあればそれを選ぶ（以前は常に先頭）。
 - 確認（実機、カメラは開いていない）：前回 = QHY5III462C → 確認なしで QHY が選ばれた。前回 = SVBONY SV705C（一覧の 2 番目）→ SVBONY が選ばれた。前回 = 存在しない QHY → 確認が出て、「再試行」でもう一度確認、「キャンセル」で閉じた。
 
+### 5.7 16 ビット（RAW16）とストレッチ（2026-11-23）
+
+- 制御 `GC_CTL_BIT_DEPTH`（8 / 16）。QHY は `TRANSFERBIT` と `SetBitsMode`（`GcQhy.cpp` の `ApplyBits`）、SVBONY は RAW16 / Y16。変更するとストリームを止めて再開する（`GcEngine::SetBitDepth`）。
+- `GcEngine` は 16 ビットのフレームを受ける。**検出は上位バイトで行い、録画は 16 ビットの SER を書く。** ストレッチは表示だけで、検出と録画には影響しない。
+- ガイドは、カメラが対応していれば 16 ビットを既定にする。選んだ値は `video_sources.txt` の `bits=` に保存する。
+- 表示ストレッチ（黒・中間・白）はカメラごとに `stretch=黒,白,中間` で保存する。設定の詳細は [UI_REDESIGN.md](UI_REDESIGN.md) §16。
+- 確認（QHY5III462C、全画面 1920×1080、露出 10 ms、各 50 秒）：16 ビット 26.5 fps（落ちなし、エラーなし）、8 ビット 31.2 fps。データは 12 ビットを上に詰めたもの。16 ビットの SER を 3 秒録画し、ヘッダーと 79 枚が正しかった。
+- 確かめていない：SVBONY の 16 ビット経路（Mars-C II を開かないため）、ストレッチの画面操作と保存。
+
 ## 6. メーカーを追加するとき
 
 1. `GcXxx.cpp` を作り、`ICamera` と `ICameraProvider` を実装する（`GcQhy.cpp` が手本）。関数は `GetProcAddress` で解決する。列挙に出ない ID（ファイルなど）は `ResolveId` を、同じ ID を複数開けるなら `AllowMultipleOpen` を実装する（`GcSer.cpp` が手本）。
@@ -248,7 +257,7 @@ SharpCap Pro 4.1（Mars-C II、プレビュー約 76 fps、録画なし）のウ
 
 - ~~検出（Detector）を新しい取得経路につなぐ（Phase 3）。~~ 済み（[ISS_DETECTOR.md](ISS_DETECTOR.md)）。外部から画像を渡して検出だけ行う `gc_DetectImage` も追加した。
 - SharpCap の表示倍率の変化の検出（FR-M4。像の大きさの変化から見る）。
-- 16bit 出力、デベイヤー表示、カラーでの SER 録画。
+- ~~16bit 出力~~ 済み（§5.7。SVBONY は未確認）。デベイヤー表示、カラーでの SER 録画は未対応。
 - SVBONY SDK の最新版への差し替え（FR-C2）。関数は名前で解決しているので、DLL とヘッダーを差し替えて再ビルドし、`list` と `run` で確認する。
 - Player One 対応（Phase 5）。
 - ウィンドウが閉じられたときの自動再接続（今は開き直す）。

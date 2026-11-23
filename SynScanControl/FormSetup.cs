@@ -1,5 +1,5 @@
 // FormSetup.cs
-// U3: セットアップのウィンドウ。上の見出しのボタンでページ（接続 / ガイドカメラ / メイン取り込み / 校正 / 制御とログ）を切り替える。
+// U3: セットアップのウィンドウ。上の見出しのボタンでページ（架台 / ガイドカメラ / メインカメラ / 校正 / 制御とログ）を切り替える。
 // ・準備が済んだら閉じる。閉じても隠すだけで、接続・映像源・校正はそのまま残る（パネルの「設定…」で同じ画面に戻る）。
 // ・プレビューは見えている映像のページだけで動かす。隠している間と最小化中は描かない。
 // ・見出しには済んだページに ✓ を付ける（接続済み、映像源が開いている、ガイドとメインが校正済み）。
@@ -48,7 +48,7 @@ namespace SynScanControl
         private readonly AutoCenterSetup auto;
         private readonly VideoSetupView guideView = new VideoSetupView(VideoRole.Guide);
         private readonly VideoSetupView mainView = new VideoSetupView(VideoRole.Main);
-        private readonly string[] titles = { "1. 接続", "2. ガイドカメラ", "3. メイン取り込み", "4. 校正", "5. 制御とログ" };
+        private readonly string[] titles = { "1. 架台", "2. ガイドカメラ", "3. メインカメラ", "4. 校正", "5. 制御とログ" };
         private readonly CheckBox[] heads;
         private readonly Control[] pages;
         private readonly Timer timer = new Timer { Interval = 200 };

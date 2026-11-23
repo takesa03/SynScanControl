@@ -74,7 +74,7 @@ namespace SynScanControl
                 Row(buttonCalGuide, buttonCalMain, buttonCalAbort),
                 Row(Cap("ガイド:"), labelCalGuide),
                 Row(Cap("メイン:"), labelCalMain),
-                Note("校正の前に、ガイドカメラとメイン取り込みのページで映像源を開き、ISS 検出を ON にしてください。"));
+                Note("校正の前に、ガイドカメラとメインカメラのページで映像源を開き、ISS 検出を ON にしてください。"));
             ControlPage = Page(labelStatusCtl,
                 Row(buttonParams, buttonSim, buttonLog));
 
@@ -161,7 +161,7 @@ namespace SynScanControl
         {
             if (!VideoSession.Get(role).IsOpen)
             {
-                MessageBox.Show(owner, (role == VideoRole.Guide ? "ガイドカメラ" : "メイン取り込み") + "のページで映像源を開き、ISS 検出を ON にしてください。",
+                MessageBox.Show(owner, (role == VideoRole.Guide ? "ガイドカメラ" : "メインカメラ") + "のページで映像源を開き、ISS 検出を ON にしてください。",
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -284,7 +284,7 @@ namespace SynScanControl
             if (!string.IsNullOrEmpty(session.LastMessage)) sb.AppendLine("通知    " + session.LastMessage.Replace("\r\n", " "));
             if (session.LogPath != null) sb.AppendLine("ログ    " + session.LogPath);
             sb.AppendLine();
-            sb.AppendLine("手順: 接続 → ガイドカメラ（ISS 検出 ON、照準点）→ メイン取り込み（ISS 検出 ON）→ 校正 → 閉じて、パネルで自動センタリング ON。");
+            sb.AppendLine("手順: 接続 → ガイドカメラ（ISS 検出 ON、照準点）→ メインカメラ（ISS 検出 ON）→ 校正 → 閉じて、パネルで自動センタリング ON。");
             sb.AppendLine("Esc で自動センタリングを OFF にします（パネルでもセットアップでも）。");
             SetText(label, sb.ToString());
         }

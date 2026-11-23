@@ -22,7 +22,7 @@ namespace SynScanControl
     ///   ガイドは点状（POINT）、メインは広がった像（EXTENDED）。検出結果は CSV に記録できる（FR-L1 の検出部分）。
     /// ・プレビューは別スレッドで最新フレームだけを読み、表示 fps を抑える（既定 10 fps）。
     /// 画面はコードだけで組み立てている（デザイナーは使わない）。
-    /// U3: もとの映像画面（FormGuideCamera）を UserControl にして、セットアップのタブ（ガイドカメラ / メイン取り込み）に載せる。
+    /// U3: もとの映像画面（FormGuideCamera）を UserControl にして、セットアップのタブ（ガイドカメラ / メインカメラ）に載せる。
     /// セットアップを閉じても映像源は閉じない。プレビューは Active のとき（タブが見えているとき）だけ動かす。
     /// </summary>
     public class VideoSetupView : UserControl
@@ -51,7 +51,8 @@ namespace SynScanControl
         private readonly Button buttonAimCenter = new Button { Text = "照準を中心に", Width = 90 };
 
         private readonly NumericUpDown numExposureMs = Num(0.01m, 10000, 20, 2);
-        private readonly NumericUpDown numGain = Num(0, 10000, 0);
+        private readonly TrackBar trackExposure = new TrackBar { Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, Width = 300, AutoSize = false, Height = 28 };
+        private readonly NumericUpDown numGain =Num(0, 10000, 0);
         private readonly NumericUpDown numUsb = Num(0, 1000, 0);
         private readonly NumericUpDown numSpeed = Num(0.05m, 20, 1, 2);
         private readonly NumericUpDown numFpsLimit = Num(0, 1000, 30);
@@ -116,31 +117,16 @@ namespace SynScanControl
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(6), WrapContents = true };
             top.Controls.AddRange(new Control[] {
                 comboCameras, buttonOpen, buttonClose, buttonRefresh, buttonAddDir, buttonWindow, buttonSer,
-                Cap("ROI x"), numX, Cap("y"), numY, Cap("幅"), numW, Cap("高さ"), numH, Cap("bin"), numBin,
-                buttonRoi, buttonRoiFull, checkSelectRoi, checkAim, buttonAimCenter,
-                Cap("露出 ms"), numExposureMs, Cap("ゲイン"), numGain, Cap("USB"), numUsb, Cap("再生速度"), numSpeed,
-                Cap("取得上限 fps"), numFpsLimit, Cap("表示 fps"), numPreviewFps, buttonStart, buttonStop, buttonRecord,
+                buttonStart, buttonStop, buttonRecord,
                 checkDetect, buttonDetectSettings, buttonDetectLog,
             });
             top.SetFlowBreak(buttonSer, true);
-            top.SetFlowBreak(buttonAimCenter, true);
             var info = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8, 0, 0, 2) };
             info.Controls.Add(labelProviders);
             info.Controls.Add(labelWarn);
             info.SetFlowBreak(labelProviders, true);
             Controls.Add(picture);
-            var stretch = DisplayStretch.For(role);
-            if (stretch != null)
-            {
-                // ガイドだけ: 右側にヒストグラムストレッチ（表示だけ。検出・録画は生のデータ）
-                var side = new Panel { Dock = DockStyle.Right, Width = 340, Padding = new Padding(6, 4, 6, 4) };
-                var cap = new Label { Text = "ヒストグラムストレッチ（表示のみ）", Dock = DockStyle.Top, Height = 20 };
-                var hsc = new HistogramStretchControl(stretch) { Dock = DockStyle.Top };
-                hsc.UserChanged += () => session.SaveStretch();
-                side.Controls.Add(hsc);
-                side.Controls.Add(cap);
-                Controls.Add(side);
-            }
+            Controls.Add(BuildSidePanel());
             Controls.Add(labelStats);
             Controls.Add(info);
             Controls.Add(top);
@@ -162,7 +148,16 @@ namespace SynScanControl
             checkSelectRoi.CheckedChanged += (s, e) => OnSelectRoiToggled();
             checkAim.CheckedChanged += (s, e) => { if (checkAim.Checked) checkSelectRoi.Checked = false; picture.Cursor = checkAim.Checked ? Cursors.Cross : Cursors.Default; };
             buttonAimCenter.Click += (s, e) => SetAimToCenter();
-            numExposureMs.ValueChanged += (s, e) => SetControl(GcControl.ExposureUs, (double)numExposureMs.Value * 1000.0);
+            numExposureMs.ValueChanged += (s, e) =>
+            {
+                SyncExposureSlider();
+                SetControl(GcControl.ExposureUs, (double)numExposureMs.Value * 1000.0);
+            };
+            trackExposure.Scroll += (s, e) =>
+            {
+                double ms = ExposureSliderMin * Math.Pow(ExposureSliderMax / ExposureSliderMin, trackExposure.Value / 1000.0);
+                numExposureMs.Value = Clamp(numExposureMs, (decimal)Math.Round(ms, 2));
+            };
             numGain.ValueChanged += (s, e) => SetControl(GcControl.Gain, (double)numGain.Value);
             numUsb.ValueChanged += (s, e) => SetControl(GcControl.UsbTraffic, (double)numUsb.Value);
             numSpeed.ValueChanged += (s, e) => SetControl(GcControl.PlaySpeed, (double)numSpeed.Value);
@@ -235,7 +230,7 @@ namespace SynScanControl
         }
 
         /// <summary>タブの見出しに付ける短い名前。</summary>
-        public string RoleTitle { get { return role == VideoRole.Main ? "メイン取り込み" : "ガイドカメラ"; } }
+        public string RoleTitle { get { return role == VideoRole.Main ? "メインカメラ" : "ガイドカメラ"; } }
 
         private string RoleName { get { return role == VideoRole.Main ? "メイン" : "ガイド"; } }
 
@@ -438,6 +433,13 @@ namespace SynScanControl
         private void UpdateButtons()
         {
             bool open = camera != null;
+            UpdateSideVisibility();
+            if (role == VideoRole.Main)
+            {
+                // メインは SharpCap の画面の切り出しだけ。カメラは選ばない
+                comboCameras.Visible = false; buttonOpen.Visible = false;
+                buttonRefresh.Visible = false; buttonAddDir.Visible = false;
+            }
             bool streaming = false, recording = false;
             if (open) { try { var st = camera.GetStats(); streaming = st.streaming != 0; recording = st.recording != 0; } catch { } }
             buttonOpen.Enabled = !open;
@@ -929,6 +931,115 @@ namespace SynScanControl
         }
 
         private static decimal Clamp(NumericUpDown n, decimal v) { return Math.Min(n.Maximum, Math.Max(n.Minimum, v)); }
+
+        // ---------------------------------------------------------------- 右パネル（SharpCap 風: 折りたたみグループ）
+
+        private Control secExposure, rowSpeed, rowBin;
+
+        /// <summary>映像源に関係しない項目を隠す。メイン（SharpCap の画面の切り出し）とウィンドウ・SER では露出などが無い。</summary>
+        private void UpdateSideVisibility()
+        {
+            if (secExposure == null) return;
+            bool open = camera != null;
+            bool window = role == VideoRole.Main || (open && camera.IsWindowSource);
+            secExposure.Visible = !window;
+            rowBin.Visible = !window;
+            rowSpeed.Visible = open && session.Supports(GcControl.PlaySpeed);
+        }
+
+        private const double ExposureSliderMin = 0.01;   // ms
+        private const double ExposureSliderMax = 10000;  // ms
+
+        private void SyncExposureSlider()
+        {
+            double ms = Math.Max(ExposureSliderMin, Math.Min(ExposureSliderMax, (double)numExposureMs.Value));
+            int v = (int)Math.Round(1000.0 * Math.Log(ms / ExposureSliderMin) / Math.Log(ExposureSliderMax / ExposureSliderMin));
+            trackExposure.Value = Math.Max(0, Math.Min(1000, v));
+        }
+
+        private Control BuildSidePanel()
+        {
+            const int W = 322;
+            var side = new Panel { Dock = DockStyle.Right, Width = 344, AutoScroll = true, Padding = new Padding(4) };
+            var col = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            };
+
+            // 露出（対数スライダー + 数値）
+            SyncExposureSlider();
+            var exposure = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            exposure.Controls.Add(Row("露出 ms", numExposureMs));
+            exposure.Controls.Add(trackExposure);
+            exposure.Controls.Add(Row("ゲイン", numGain));
+            exposure.Controls.Add(Row("USB 転送", numUsb));
+            secExposure = Section("露出とゲイン", exposure, W, true);
+            col.Controls.Add(secExposure);
+
+            // フレームレート
+            var rate = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            rate.Controls.Add(Row("取得上限 fps", numFpsLimit));
+            rate.Controls.Add(Row("表示 fps", numPreviewFps));
+            rowSpeed = Row("再生速度", numSpeed);
+            rate.Controls.Add(rowSpeed);
+            col.Controls.Add(Section("フレームレート", rate, W, true));
+
+            // ROI
+            var roi = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            roi.Controls.Add(Row("x", numX));
+            roi.Controls.Add(Row("y", numY));
+            roi.Controls.Add(Row("幅", numW));
+            roi.Controls.Add(Row("高さ", numH));
+            rowBin = Row("bin", numBin);
+            roi.Controls.Add(rowBin);
+            var roiButtons = new FlowLayoutPanel { Width = W - 12, AutoSize = true, WrapContents = true };
+            roiButtons.Controls.AddRange(new Control[] { buttonRoi, buttonRoiFull, checkSelectRoi, checkAim, buttonAimCenter });
+            roi.Controls.Add(roiButtons);
+            col.Controls.Add(Section("ROI（切り出し）", roi, W, true));
+
+            // ストレッチ（ガイドだけ。表示だけで、検出・録画は生のデータ）
+            var stretch = DisplayStretch.For(role);
+            if (stretch != null)
+            {
+                var hsc = new HistogramStretchControl(stretch) { Width = W - 12 };
+                hsc.UserChanged += () => session.SaveStretch();
+                col.Controls.Add(Section("ヒストグラムストレッチ（表示のみ）", hsc, W, true));
+            }
+
+            side.Controls.Add(col);
+            return side;
+        }
+
+        private static Control Row(string caption, Control c)
+        {
+            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            row.Controls.Add(new Label { Text = caption, Width = 96, Margin = new Padding(6, 7, 0, 0) });
+            row.Controls.Add(c);
+            return row;
+        }
+
+        // 見出しをクリックすると中身を開閉する
+        private static Control Section(string title, Control content, int width, bool expanded)
+        {
+            var box = new FlowLayoutPanel
+            {
+                AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0, 0, 0, 6),
+            };
+            var head = new Button
+            {
+                Width = width, Height = 26, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat,
+                Margin = new Padding(0, 0, 0, 2), Cursor = Cursors.Hand,
+            };
+            Action refresh = () => head.Text = (content.Visible ? "▼ " : "▶ ") + title;
+            content.Visible = expanded;
+            content.Margin = new Padding(6, 0, 0, 0);
+            head.Click += (s, e) => { content.Visible = !content.Visible; refresh(); };
+            refresh();
+            box.Controls.Add(head);
+            box.Controls.Add(content);
+            return box;
+        }
 
         private static NumericUpDown Num(decimal min, decimal max, decimal value, int decimals = 0)
         {

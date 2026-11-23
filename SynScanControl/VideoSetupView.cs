@@ -477,6 +477,8 @@ namespace SynScanControl
                 LoadNumeric(GcControl.Gain, numGain, 1);
                 LoadNumeric(GcControl.UsbTraffic, numUsb, 1);
                 LoadNumeric(GcControl.PlaySpeed, numSpeed, 1);
+                GcControlCaps bc;
+                if (camera.TryGetControlCaps(GcControl.BitDepth, out bc)) comboBits.SelectedIndex = bc.value >= 16 ? 1 : 0;
                 checkDetect.Checked = session.DetectOn;
                 Text = string.Format("{0}映像 - {1}（{2}x{3}、{4}）", RoleName, camera.Model, caps.maxWidth, caps.maxHeight,
                     caps.isColor != 0 ? "カラー " + (GcBayer)caps.bayer : "モノクロ");
@@ -900,7 +902,8 @@ namespace SynScanControl
                     max = latencyMax;
                     latencySum = 0; latencyMax = 0; latencyCount = 0;
                 }
-                string src = camera.IsWindowSource ? string.Format("  ウィンドウ {0}x{1}", st.sourceWidth, st.sourceHeight) : "";
+                labelFpsNow.Text = st.streaming != 0 ? st.fps.ToString("0.0") + " fps" : "停止中";
+                string src = camera.IsWindowSource ?string.Format("  ウィンドウ {0}x{1}", st.sourceWidth, st.sourceHeight) : "";
                 string rec = st.recording != 0 || st.framesRecorded > 0
                     ? string.Format("  録画{0} {1} 枚（落ち {2}）", st.recording != 0 ? "中" : "済", st.framesRecorded, st.recordDropped) : "";
                 labelStats.Text = string.Format(
@@ -934,7 +937,9 @@ namespace SynScanControl
 
         // ---------------------------------------------------------------- 右パネル（SharpCap 風: 折りたたみグループ）
 
-        private Control secExposure, rowSpeed, rowBin;
+        private Control secExposure, rowSpeed, rowBin, rowBits;
+        private readonly Label labelFpsNow = new Label { Text = "-", Width = 90, Margin = new Padding(0, 7, 0, 0) };
+        private readonly ComboBox comboBits = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
 
         /// <summary>映像源に関係しない項目を隠す。メイン（SharpCap の画面の切り出し）とウィンドウ・SER では露出などが無い。</summary>
         private void UpdateSideVisibility()
@@ -945,6 +950,8 @@ namespace SynScanControl
             secExposure.Visible = !window;
             rowBin.Visible = !window;
             rowSpeed.Visible = open && session.Supports(GcControl.PlaySpeed);
+            rowBits.Visible = open && session.Supports(GcControl.BitDepth);
+            if (!open) labelFpsNow.Text = "-";
         }
 
         private const double ExposureSliderMin = 0.01;   // ms
@@ -979,6 +986,7 @@ namespace SynScanControl
 
             // フレームレート
             var rate = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            rate.Controls.Add(Row("実測 fps", labelFpsNow));
             rate.Controls.Add(Row("取得上限 fps", numFpsLimit));
             rate.Controls.Add(Row("表示 fps", numPreviewFps));
             rowSpeed = Row("再生速度", numSpeed);
@@ -993,6 +1001,10 @@ namespace SynScanControl
             roi.Controls.Add(Row("高さ", numH));
             rowBin = Row("bin", numBin);
             roi.Controls.Add(rowBin);
+            comboBits.Items.AddRange(new object[] { "8 bit", "16 bit" });
+            comboBits.SelectedIndexChanged += (s, e) => SetControl(GcControl.BitDepth, comboBits.SelectedIndex == 1 ? 16 : 8);
+            rowBits = Row("ビット深度", comboBits);
+            roi.Controls.Add(rowBits);
             var roiButtons = new FlowLayoutPanel { Width = W - 12, AutoSize = true, WrapContents = true };
             roiButtons.Controls.AddRange(new Control[] { buttonRoi, buttonRoiFull, checkSelectRoi, checkAim, buttonAimCenter });
             roi.Controls.Add(roiButtons);

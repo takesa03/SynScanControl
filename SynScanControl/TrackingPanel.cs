@@ -34,6 +34,12 @@ namespace SynScanControl
         /// <summary>パネルが閉じた（アプリを終了する合図）。</summary>
         public static event Action PanelClosed;
 
+        /// <summary>パネルの「最前面」が変わった（セットアップなどを合わせる）。</summary>
+        public static event Action<bool> TopmostChanged;
+
+        /// <summary>パネルが最前面か（開いていなければ false）。</summary>
+        public static bool PanelTopmost { get { return instance != null && instance.Topmost; } }
+
         /// <summary>パネルを開く（開いていれば前に出す）。引数は下の行のボタンで開く画面（セットアップ、旧メイン画面）。</summary>
         public static void ShowPanel(Action openSetup, Action openOther)
         {
@@ -113,7 +119,10 @@ namespace SynScanControl
         private PreviewView viewGuide, viewMain;
         private TextBlock infoGuide, infoMain;
         private Button buttonMainShow;
-        private RowDefinition rowMainView;
+        private Grid videoGrid;
+        private ColumnDefinition colGuide, colMain;
+        private Border borderMain;
+        private TextBlock mainHeadText;
         private Button[] dirButtons;
         private Button[] speedButtons;
         private TextBlock textCal, textNotice;
@@ -167,6 +176,13 @@ namespace SynScanControl
             Resources.Add(typeof(TextBlock), MakeTextStyle());
 
             Content = BuildLayout();
+            // プレビューの高さの上限：ほかの段（状態の帯〜下の行、グラフの最小 120 px）を除いた残り
+            SizeChanged += (s, e) =>
+            {
+                double mh = Math.Max(120, ActualHeight - 620);
+                viewGuide.MaxHeight = mh;
+                viewMain.MaxHeight = mh;
+            };
 
             SourceInitialized += (s, e) => DarkTheme.DarkTitleBar(new WindowInteropHelper(this).Handle);
             PreviewKeyDown += OnPreviewKeyDown;
@@ -254,10 +270,9 @@ namespace SynScanControl
         private UIElement BuildLayout()
         {
             var root = new Grid { Margin = new Thickness(8) };
-            for (int i = 0; i < 12; i++) root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions[4].Height = new GridLength(3, GridUnitType.Star); // ガイドのプレビュー
-            rowMainView = root.RowDefinitions[7];
-            rowMainView.Height = new GridLength(2, GridUnitType.Star);            // メインのプレビュー
+            for (int i = 0; i < 7; i++) root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            // プレビューの高さは幅と縦横比で決まる（Auto）。残りの高さはグラフに回す
+            root.RowDefinitions[4].Height = new GridLength(1, GridUnitType.Star);
 
             // 0. 異常・失敗のバナー（普段は隠す）
             bannerText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.White };
@@ -298,36 +313,53 @@ namespace SynScanControl
             autoRow.Children.Add(modeStack);
             Add(root, autoRow, 2);
 
-            // 3〜5. ガイドのプレビュー
-            Add(root, Text("ガイド映像（照準点 緑、検出 橙、誤差の矢印）", DimBr, 12), 3);
-            viewGuide = new PreviewView(VideoRole.Guide, AimBr);
-            Add(root, new Border { Child = viewGuide, BorderBrush = BorderBr, BorderThickness = new Thickness(1) }, 4);
-            infoGuide = Text("", null, 13);
-            infoGuide.Margin = new Thickness(0, 2, 0, 8);
-            Add(root, infoGuide, 5);
+            // 3. ガイド（左）とメイン（右）のプレビューを同じ幅で横に並べる。枠の高さは幅 × PreviewView.BoxRatio
+            videoGrid = new Grid();
+            colGuide = new ColumnDefinition();
+            colMain = new ColumnDefinition();
+            videoGrid.ColumnDefinitions.Add(colGuide);
+            videoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) }); // すき間
+            videoGrid.ColumnDefinitions.Add(colMain);
+            for (int i = 0; i < 3; i++) videoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            // 6〜8. メインの検出（取り込んだ ROI の拡大）
+            AddCell(videoGrid, Text("ガイド（照準 緑、検出 橙）", DimBr, 12), 0, 0);
+            viewGuide = new PreviewView(VideoRole.Guide, AimBr);
+            AddCell(videoGrid, new Border { Child = viewGuide, BorderBrush = BorderBr, BorderThickness = new Thickness(1) }, 1, 0);
+            infoGuide = Text("", null, 12);
+            infoGuide.TextWrapping = TextWrapping.Wrap;
+            infoGuide.TextTrimming = TextTrimming.None;
+            infoGuide.Margin = new Thickness(0, 2, 0, 6);
+            AddCell(videoGrid, infoGuide, 2, 0);
+
             buttonMainShow = MakeButton("表示 ON", (s, e) => SetMainShown(!mainShown));
-            buttonMainShow.Padding = new Thickness(8, 1, 8, 1);
+            buttonMainShow.Padding = new Thickness(8, 0, 8, 0);
+            mainHeadText = Text("メイン（取り込み ROI、目標 青）", DimBr, 12);
             var mainHead = new DockPanel();
             DockPanel.SetDock(buttonMainShow, Dock.Right);
             mainHead.Children.Add(buttonMainShow);
-            mainHead.Children.Add(Text("メインの検出（取り込み ROI、目標 青）", DimBr, 12));
-            Add(root, mainHead, 6);
+            mainHead.Children.Add(mainHeadText);
+            AddCell(videoGrid, mainHead, 0, 2);
             viewMain = new PreviewView(VideoRole.Main, TargetBr);
-            Add(root, new Border { Child = viewMain, BorderBrush = BorderBr, BorderThickness = new Thickness(1) }, 7);
-            infoMain = Text("", null, 13);
-            infoMain.Margin = new Thickness(0, 2, 0, 8);
-            Add(root, infoMain, 8);
+            borderMain = new Border { Child = viewMain, BorderBrush = BorderBr, BorderThickness = new Thickness(1) };
+            AddCell(videoGrid, borderMain, 1, 2);
+            infoMain = Text("", null, 12);
+            infoMain.TextWrapping = TextWrapping.Wrap;
+            infoMain.TextTrimming = TextTrimming.None;
+            infoMain.Margin = new Thickness(0, 2, 0, 6);
+            AddCell(videoGrid, infoMain, 2, 2);
+            viewGuide.AspectChanged += UpdateVideoColumns;
+            viewMain.AspectChanged += UpdateVideoColumns;
+            UpdateVideoColumns();
+            Add(root, videoGrid, 3);
 
-            // 9. 誤差と指令のグラフ（U4、直近 60 秒）
-            graph = new ErrorGraph { Height = 120 };
-            Add(root, new Border { Child = graph, BorderBrush = BorderBr, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 6) }, 9);
+            // 4. 誤差と指令のグラフ（U4、直近 60 秒）。プレビューの残りの高さを使う
+            graph = new ErrorGraph { MinHeight = 120 };
+            Add(root, new Border { Child = graph, BorderBrush = BorderBr, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 6) }, 4);
 
-            // 10. 手動の操作
-            Add(root, BuildManual(), 10);
+            // 5. 手動の操作
+            Add(root, BuildManual(), 5);
 
-            // 11. 下の行：校正、通知、配置・最前面、既存の画面を開くボタン
+            // 6. 下の行：校正、通知、配置・最前面、既存の画面を開くボタン
             textCal = Text("", DimBr);
             textNotice = Text("", DimBr, 12);
             var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
@@ -337,7 +369,13 @@ namespace SynScanControl
                 Margin = new Thickness(2, 2, 8, 2), Focusable = false, IsChecked = Topmost,
                 ToolTip = "ほかのウィンドウより前に出したままにする",
             };
-            checkTopmost.Click += (s, e) => { Topmost = checkTopmost.IsChecked == true; SaveBounds(); };
+            checkTopmost.Click += (s, e) =>
+            {
+                Topmost = checkTopmost.IsChecked == true;
+                SaveBounds();
+                var h = TopmostChanged;
+                if (h != null) h(Topmost);
+            };
             buttons.Children.Add(checkTopmost);
             var buttonArrange = MakeButton("配置", (s, e) => ArrangeRight());
             buttonArrange.ToolTip = "このパネルを、いまのモニタの作業領域の右 1/3 に置く（ほかのウィンドウは動かさない）";
@@ -351,7 +389,7 @@ namespace SynScanControl
             calRow.Children.Add(textCal);
             bottom.Children.Add(calRow);
             bottom.Children.Add(textNotice);
-            Add(root, bottom, 11);
+            Add(root, bottom, 6);
             return root;
         }
 
@@ -359,6 +397,23 @@ namespace SynScanControl
         {
             Grid.SetRow(e, row);
             g.Children.Add(e);
+        }
+
+        private static void AddCell(Grid g, UIElement e, int row, int col)
+        {
+            Grid.SetRow(e, row);
+            Grid.SetColumn(e, col);
+            g.Children.Add(e);
+        }
+
+        /// <summary>
+        /// プレビューの列の幅。ガイドとメインは同じ幅にする（高さは、縦横比で高くなる方に合わせる）。
+        /// メインを隠したときは見出しのボタンの幅だけにし、ガイドが広がる。
+        /// </summary>
+        private void UpdateVideoColumns()
+        {
+            colGuide.Width = new GridLength(1, GridUnitType.Star);
+            colMain.Width = mainShown ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         }
 
         private static UIElement StatusItem(string name, out Ellipse dot, out TextBlock text)
@@ -549,8 +604,11 @@ namespace SynScanControl
         {
             mainShown = on;
             buttonMainShow.Content = on ? "表示 ON" : "表示 OFF";
-            rowMainView.Height = on ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
-            viewMain.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            var vis = on ? Visibility.Visible : Visibility.Collapsed;
+            borderMain.Visibility = vis;
+            infoMain.Visibility = vis;
+            mainHeadText.Visibility = vis;
+            UpdateVideoColumns();
             StartFeed(feedMain, on);
         }
 
@@ -899,11 +957,38 @@ namespace SynScanControl
             /// <summary>前回の呼び出しから表示したフレーム数（読んだら数え直す）。</summary>
             public int TakeFrames() { int n = frames; frames = 0; return n; }
 
+            /// <summary>映像の縦横比（幅 / 高さ）。映像が無いときは 0。</summary>
+            public double Aspect { get { return bmp == null ? 0 : (double)bmp.PixelWidth / bmp.PixelHeight; } }
+
+            /// <summary>映像の大きさが変わった（列の幅を合わせ直す合図）。</summary>
+            public event Action AspectChanged;
+
+            private void OnAspectChanged()
+            {
+                InvalidateMeasure();
+                var h = AspectChanged;
+                if (h != null) h();
+            }
+
+            /// <summary>枠の高さ / 幅。映像の縦横比によらず一定にする（映像は枠の中に縦横比を保って収める）。</summary>
+            public const double BoxRatio = 0.9;
+
+            /// <summary>高さは、与えられた幅 × BoxRatio（上限は MaxHeight）。</summary>
+            protected override Size MeasureOverride(Size available)
+            {
+                double w = double.IsInfinity(available.Width) ? 300 : available.Width;
+                double h = w * BoxRatio;
+                if (!double.IsInfinity(available.Height)) h = Math.Min(h, available.Height);
+                return new Size(0, h);
+            }
+
             public void SetFrame(byte[] data, int w, int h, GcDetection d, bool has)
             {
-                if (bmp == null || bmp.PixelWidth != w || bmp.PixelHeight != h)
+                bool resized = bmp == null || bmp.PixelWidth != w || bmp.PixelHeight != h;
+                if (resized)
                     bmp = new WriteableBitmap(w, h, 96, 96, PixelFormats.Gray8, null);
                 bmp.WritePixels(new Int32Rect(0, 0, w, h), data, w, 0);
+                if (resized) OnAspectChanged();
                 det = d;
                 hasDet = has;
                 frames++;
@@ -912,9 +997,11 @@ namespace SynScanControl
 
             public void Clear()
             {
+                bool had = bmp != null;
                 bmp = null;
                 hasDet = false;
                 InvalidateVisual();
+                if (had) OnAspectChanged();
             }
 
             protected override void OnRender(DrawingContext dc)

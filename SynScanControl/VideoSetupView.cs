@@ -204,7 +204,13 @@ namespace SynScanControl
                 active = value;
                 if (active)
                 {
-                    if (!providersShown) { providersShown = true; ShowProviders(); }
+                    if (!providersShown)
+                    {
+                        providersShown = true;
+                        ShowProviders();
+                        // 前回のカメラを選んでおく（見つからなければ接続の確認を出す）。表示の後に回す
+                        if (!session.IsOpen) BeginInvoke(new Action(SelectLastCamera));
+                    }
                     if (session.IsOpen) StartPreview();
                 }
                 else
@@ -257,11 +263,60 @@ namespace SynScanControl
                         comboCameras.Items.Add(new SourceItem { Id = c.Id, Label = c.ToString(), IsCamera = IsCameraId(c.Id), OpenedHere = c.OpenedHere });
                     int cameras = comboCameras.Items.Count;
                     FillRecent();
-                    if (cameras > 0) comboCameras.SelectedIndex = 0;
+                    // 前回使ったカメラが一覧にあればそれを、無ければ先頭のカメラを選ぶ
+                    int last = IndexOfCamera(LastCameraId(), cameras);
+                    if (last >= 0) comboCameras.SelectedIndex = last;
+                    else if (cameras > 0) comboCameras.SelectedIndex = 0;
                 }
                 finally { Cursor = Cursors.Default; }
                 ShowProviders();
             });
+        }
+
+        /// <summary>前回この役割で使った映像源がカメラなら、その ID（ウィンドウ・SER・SIM なら null）。</summary>
+        private string LastCameraId()
+        {
+            foreach (var id in session.Recent()) return IsCameraId(id) ? id : null;
+            return null;
+        }
+
+        /// <summary>一覧の先頭 count 行（列挙したカメラ）から id の行を探す。</summary>
+        private int IndexOfCamera(string id, int count)
+        {
+            if (id == null) return -1;
+            for (int i = 0; i < count && i < comboCameras.Items.Count; i++)
+            {
+                var it = comboCameras.Items[i] as SourceItem;
+                if (it != null && it.Id == id) return i;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// ページを最初に開いたとき：前回のカメラがあれば一覧を作り、それを選ぶ（開くのは「開く」を押したとき）。
+        /// 見つからなければ USB の接続忘れの確認を出す（「再試行」で探し直す）。
+        /// </summary>
+        private void SelectLastCamera()
+        {
+            string lastId = LastCameraId();
+            if (lastId == null || session.IsOpen) return;
+            while (true)
+            {
+                RefreshCameras();
+                if (IndexOfCamera(lastId, CameraCount()) >= 0) return;
+                var r = MessageBox.Show(this,
+                    string.Format("前回の{0}カメラが見つかりません。\n{1}\n\nUSB ケーブルが接続されているか確認してください。\n接続したら「再試行」を押してください。", RoleName, Describe(lastId)),
+                    RoleName + "カメラ", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+                if (r != DialogResult.Retry) return;
+            }
+        }
+
+        /// <summary>一覧のうち、列挙したカメラの行数（「最近:」の行を除く）。</summary>
+        private int CameraCount()
+        {
+            int n = 0;
+            foreach (var o in comboCameras.Items) { var it = o as SourceItem; if (it != null && !it.Label.StartsWith("最近: ")) n++; }
+            return n;
         }
 
         private void ShowProviders()

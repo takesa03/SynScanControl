@@ -31,12 +31,22 @@ namespace SynScanControl
         public AppContext()
         {
             TrackingPanel.PanelClosed += OnPanelClosed;
+            TrackingPanel.TopmostChanged += OnPanelTopmostChanged;
             TrackingPanel.ShowPanel(FormSetup.ShowSetup, ShowFormMain);
+            OnPanelTopmostChanged(TrackingPanel.PanelTopmost);
+        }
+
+        /// <summary>パネルの「最前面」に、セットアップと旧メイン画面を合わせる（パネルの後ろに隠れないように）。</summary>
+        private void OnPanelTopmostChanged(bool on)
+        {
+            FormSetup.SetTopMost(on);
+            if (formMain != null && !formMain.IsDisposed) formMain.TopMost = on;
         }
 
         private void ShowFormMain()
         {
             if (formMain == null || formMain.IsDisposed) formMain = new FormMain();
+            formMain.TopMost = TrackingPanel.PanelTopmost;
             formMain.Show();
             if (formMain.WindowState == FormWindowState.Minimized) formMain.WindowState = FormWindowState.Normal;
             formMain.Activate();
@@ -46,6 +56,7 @@ namespace SynScanControl
         private void OnPanelClosed()
         {
             TrackingPanel.PanelClosed -= OnPanelClosed;
+            TrackingPanel.TopmostChanged -= OnPanelTopmostChanged;
             FormSetup.DisposeIfCreated();
             if (formMain != null && !formMain.IsDisposed) formMain.Close();
             AutoCenterSession.ShutdownCurrent();

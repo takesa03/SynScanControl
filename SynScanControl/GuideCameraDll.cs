@@ -399,13 +399,30 @@ namespace SynScanControl
 
         public static int ApiVersion { get { return GuideCameraNative.gc_GetApiVersion(); } }
 
+        /// <summary>SDK フォルダを追加し、次回の起動のために覚える（video_sources.txt の [sdk]）。</summary>
         public static void AddSdkSearchDir(string dir)
         {
             Check("gc_AddSdkSearchDir", GuideCameraNative.gc_AddSdkSearchDir(dir));
+            VideoSourceSettings.AddSdkDir(dir);
+        }
+
+        private static bool savedDirsApplied;
+
+        /// <summary>覚えている SDK フォルダを DLL に渡す（最初の列挙・開く・SDK 表示の前に 1 回）。無くなったフォルダは飛ばす。</summary>
+        private static void ApplySavedSdkDirs()
+        {
+            if (savedDirsApplied) return;
+            savedDirsApplied = true;
+            foreach (var d in VideoSourceSettings.SdkDirs())
+            {
+                try { if (System.IO.Directory.Exists(d)) GuideCameraNative.gc_AddSdkSearchDir(d); }
+                catch (Exception) { }
+            }
         }
 
         public static List<CameraEntry> Enumerate()
         {
+            ApplySavedSdkDirs();
             var list = new List<CameraEntry>();
             int n = GuideCameraNative.gc_EnumerateCameras(null, 0);
             if (n <= 0) return list;
@@ -427,6 +444,7 @@ namespace SynScanControl
 
         public static List<ProviderEntry> Providers()
         {
+            ApplySavedSdkDirs();
             var list = new List<ProviderEntry>();
             int n = GuideCameraNative.gc_GetProviders(null, 0);
             if (n <= 0) return list;
@@ -487,6 +505,7 @@ namespace SynScanControl
 
         public GuideCamera(string id)
         {
+            ApplySavedSdkDirs();
             var bytes = Encoding.UTF8.GetBytes(id + "\0");
             int h = GuideCameraNative.gc_Open(bytes);
             if (h <= 0) throw new GuideCameraException("gc_Open " + id, h);

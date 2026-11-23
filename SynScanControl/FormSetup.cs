@@ -14,11 +14,20 @@ namespace SynScanControl
     public sealed class FormSetup : Form
     {
         private static FormSetup instance;
+        private static bool topMost;
+
+        /// <summary>最前面にするか（パネルの「最前面」に合わせる。パネルだけ最前面だとセットアップが隠れるため）。</summary>
+        public static void SetTopMost(bool on)
+        {
+            topMost = on;
+            if (instance != null && !instance.IsDisposed) instance.TopMost = on;
+        }
 
         /// <summary>セットアップを開く（開いていれば前に出す）。</summary>
         public static void ShowSetup()
         {
             if (instance == null || instance.IsDisposed) instance = new FormSetup();
+            instance.TopMost = topMost;
             instance.Show();
             if (instance.WindowState == FormWindowState.Minimized) instance.WindowState = FormWindowState.Normal;
             instance.Activate();

@@ -38,6 +38,24 @@ namespace SynScanControl
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private static Dictionary<string, VideoSourceSettings> cache;
         private static List<KeyValuePair<string, string>> recent; // (role, id)、新しい順
+        private static List<string> sdkDirs; // 「SDK フォルダ追加…」で選んだフォルダ（[sdk] の dir=）
+
+        /// <summary>保存してある SDK フォルダ（追加した順）。</summary>
+        public static List<string> SdkDirs()
+        {
+            EnsureLoaded();
+            return new List<string>(sdkDirs);
+        }
+
+        /// <summary>SDK フォルダを覚える（同じフォルダは 1 つだけ）。</summary>
+        public static void AddSdkDir(string dir)
+        {
+            EnsureLoaded();
+            if (string.IsNullOrEmpty(dir)) return;
+            if (sdkDirs.Exists(d => string.Equals(d, dir, StringComparison.OrdinalIgnoreCase))) return;
+            sdkDirs.Add(dir);
+            Save();
+        }
 
         public static string FilePath
         {
@@ -89,6 +107,7 @@ namespace SynScanControl
             if (cache != null) return;
             cache = new Dictionary<string, VideoSourceSettings>();
             recent = new List<KeyValuePair<string, string>>();
+            sdkDirs = new List<string>();
             try
             {
                 if (!File.Exists(FilePath)) return;
@@ -116,6 +135,10 @@ namespace SynScanControl
                     {
                         if (k == "role") role = v;
                         else if (k == "id" && role != null) recent.Add(new KeyValuePair<string, string>(role, v));
+                    }
+                    else if (section == "sdk")
+                    {
+                        if (k == "dir" && v.Length > 0 && !sdkDirs.Contains(v)) sdkDirs.Add(v);
                     }
                 }
             }
@@ -175,6 +198,11 @@ namespace SynScanControl
                 sb.AppendLine("[recent]");
                 sb.AppendLine("role=" + kv.Key);
                 sb.AppendLine("id=" + kv.Value);
+            }
+            if (sdkDirs.Count > 0)
+            {
+                sb.AppendLine("[sdk]");
+                foreach (var d in sdkDirs) sb.AppendLine("dir=" + d);
             }
             try
             {

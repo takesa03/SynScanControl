@@ -5,6 +5,7 @@
 // 追尾中にモーダルの MessageBox は出さない（異常や失敗はバナーで出す）。Esc で自動補正を OFF。
 // 接続・校正・映像源の設定はセットアップ（FormSetup、「設定…」）で行う。
 // U3: このパネルがアプリの本体。閉じると（確認の後）アプリを終了する（PanelClosed を受けた Program が後始末をする）。
+// U4: 誤差と指令のグラフ（直近 60 秒）、「配置」（右 1/3）、「最前面」、位置の保存（PanelSettings、panel.txt）。
 using System;
 using System.Diagnostics;
 using System.Globalization;
@@ -116,6 +117,8 @@ namespace SynScanControl
         private Button[] dirButtons;
         private Button[] speedButtons;
         private TextBlock textCal, textNotice;
+        private ErrorGraph graph;
+        private CheckBox checkTopmost;
 
         private Feed feedGuide, feedMain;
         private bool mainShown = true;
@@ -141,12 +144,25 @@ namespace SynScanControl
             FontSize = 13;
             MinWidth = 600;
             MinHeight = 600;
-            var work = SystemParameters.WorkArea;
-            Width = Math.Min(640, work.Width);
-            Height = Math.Min(1040, work.Height);
             WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = work.Right - Width;
-            Top = work.Top;
+            // U4: 前回の位置（panel.txt）。どのモニタにも入っていなければ既定（主モニタの右端）
+            var saved = PanelSettings.Load();
+            if (saved.HasBounds && OnAnyScreen(saved.Left, saved.Top, saved.Width, saved.Height))
+            {
+                Width = Math.Max(MinWidth, saved.Width);
+                Height = Math.Max(MinHeight, saved.Height);
+                Left = saved.Left;
+                Top = saved.Top;
+            }
+            else
+            {
+                var work = SystemParameters.WorkArea;
+                Width = Math.Min(640, work.Width);
+                Height = Math.Min(1040, work.Height);
+                Left = work.Right - Width;
+                Top = work.Top;
+            }
+            Topmost = saved.Topmost;
             Resources.Add(typeof(Button), MakeButtonStyle());
             Resources.Add(typeof(TextBlock), MakeTextStyle());
 
@@ -238,7 +254,7 @@ namespace SynScanControl
         private UIElement BuildLayout()
         {
             var root = new Grid { Margin = new Thickness(8) };
-            for (int i = 0; i < 11; i++) root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int i = 0; i < 12; i++) root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions[4].Height = new GridLength(3, GridUnitType.Star); // ガイドのプレビュー
             rowMainView = root.RowDefinitions[7];
             rowMainView.Height = new GridLength(2, GridUnitType.Star);            // メインのプレビュー
@@ -304,13 +320,28 @@ namespace SynScanControl
             infoMain.Margin = new Thickness(0, 2, 0, 8);
             Add(root, infoMain, 8);
 
-            // 9. 手動の操作
-            Add(root, BuildManual(), 9);
+            // 9. 誤差と指令のグラフ（U4、直近 60 秒）
+            graph = new ErrorGraph { Height = 120 };
+            Add(root, new Border { Child = graph, BorderBrush = BorderBr, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 6) }, 9);
 
-            // 10. 下の行：校正、通知、既存の画面を開くボタン
+            // 10. 手動の操作
+            Add(root, BuildManual(), 10);
+
+            // 11. 下の行：校正、通知、配置・最前面、既存の画面を開くボタン
             textCal = Text("", DimBr);
             textNotice = Text("", DimBr, 12);
             var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+            checkTopmost = new CheckBox
+            {
+                Content = "最前面", Foreground = ForeBr, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 2, 8, 2), Focusable = false, IsChecked = Topmost,
+                ToolTip = "ほかのウィンドウより前に出したままにする",
+            };
+            checkTopmost.Click += (s, e) => { Topmost = checkTopmost.IsChecked == true; SaveBounds(); };
+            buttons.Children.Add(checkTopmost);
+            var buttonArrange = MakeButton("配置", (s, e) => ArrangeRight());
+            buttonArrange.ToolTip = "このパネルを、いまのモニタの作業領域の右 1/3 に置く（ほかのウィンドウは動かさない）";
+            buttons.Children.Add(buttonArrange);
             buttons.Children.Add(MakeButton("設定…", (s, e) => { if (openSetup != null) openSetup(); }));
             buttons.Children.Add(MakeButton("その他…", (s, e) => { if (openOther != null) openOther(); }));
             var bottom = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
@@ -320,7 +351,7 @@ namespace SynScanControl
             calRow.Children.Add(textCal);
             bottom.Children.Add(calRow);
             bottom.Children.Add(textNotice);
-            Add(root, bottom, 10);
+            Add(root, bottom, 11);
             return root;
         }
 
@@ -589,6 +620,19 @@ namespace SynScanControl
             SetText(infoMain, VideoLine(main, st.MainDet, st.MainRawHas, st.MainRawEx, st.MainRawEy, auto && st.MainOk, shownFpsMain, srcFpsMain, mainShown,
                 st.MainOkRun > 0 ? "  連続 OK " + st.MainOkRun : ""));
 
+            // 誤差のグラフ（U4）：1 tick に 1 点。無い値は NaN
+            double deadPx = double.NaN;
+            bool fine = st.Mode == AcMode.Fine;
+            if (s != null)
+            {
+                var prm = s.Controller.Params;
+                deadPx = fine ? prm.MainDeadbandPx : prm.GuideDeadbandPx;
+            }
+            graph.Add(now,
+                st.GuideRawHas ? st.GuideRawEx : double.NaN, st.GuideRawHas ? st.GuideRawEy : double.NaN,
+                st.MainRawHas ? st.MainRawEx : double.NaN, st.MainRawHas ? st.MainRawEy : double.NaN,
+                auto ? st.Cmd0 : double.NaN, auto ? st.Cmd1 : double.NaN, deadPx, fine);
+
             // 手動
             bool padOk = conn && !cal;
             foreach (var b in dirButtons) b.IsEnabled = padOk;
@@ -649,8 +693,50 @@ namespace SynScanControl
             closeConfirmed = true;
         }
 
+        // ---------------------------------------------------------------- 位置（U4）
+
+        /// <summary>タイトルバーのあたり（上端の 40 px）が、どれかのモニタの作業領域に 80 px 以上入っているか。</summary>
+        private static bool OnAnyScreen(double left, double top, double width, double height)
+        {
+            var title = new System.Drawing.Rectangle((int)left, (int)top, (int)Math.Max(1, width), 40);
+            foreach (var sc in System.Windows.Forms.Screen.AllScreens)
+            {
+                var r = System.Drawing.Rectangle.Intersect(sc.WorkingArea, title);
+                if (r.Width >= 80 && r.Height >= 20) return true;
+            }
+            return false;
+        }
+
+        /// <summary>「配置」：このパネルだけを、いまあるモニタの作業領域の右 1/3 に置く（幅 600〜850、高さは作業領域いっぱい）。</summary>
+        private void ArrangeRight()
+        {
+            if (WindowState != WindowState.Normal) WindowState = WindowState.Normal;
+            var center = new System.Drawing.Point((int)(Left + ActualWidth / 2), (int)(Top + ActualHeight / 2));
+            var work = System.Windows.Forms.Screen.FromPoint(center).WorkingArea;
+            double w = Math.Max(600, Math.Min(850, work.Width / 3.0));
+            w = Math.Min(w, work.Width);
+            Width = w;
+            Height = Math.Max(MinHeight, work.Height);
+            Left = work.Right - w;
+            Top = work.Top;
+        }
+
+        /// <summary>いまの位置・大きさ・最前面を panel.txt に書く（最大化・最小化中は元の大きさ）。</summary>
+        private void SaveBounds()
+        {
+            var b = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height) : RestoreBounds;
+            var ps = new PanelSettings { Topmost = Topmost };
+            if (!b.IsEmpty && b.Width > 0 && b.Height > 0)
+            {
+                ps.HasBounds = true;
+                ps.Left = b.Left; ps.Top = b.Top; ps.Width = b.Width; ps.Height = b.Height;
+            }
+            ps.Save();
+        }
+
         private void OnClosed(object sender, EventArgs e)
         {
+            SaveBounds();
             timer.Stop();
             EndManual();
             foreach (var role in new[] { VideoRole.Guide, VideoRole.Main })
@@ -894,6 +980,206 @@ namespace SynScanControl
                 double hl = Math.Min(10, len / 2);
                 dc.DrawLine(pen, b, b - v * hl + n * hl * 0.5);
                 dc.DrawLine(pen, b, b - v * hl - n * hl * 0.5);
+            }
+
+            private FormattedText Label(string text, Brush brush, double size)
+            {
+                return new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                    new Typeface("Yu Gothic UI"), size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            }
+        }
+
+        // ================================================================ 誤差のグラフ（U4）
+
+        /// <summary>
+        /// 直近 60 秒の誤差と指令のグラフ。上段：ガイドの誤差 x/y [px]（メインの検出中はメインの誤差も重ねる）、
+        /// ゼロ線と不感帯の帯。下段：指令 軸0/軸1 [deg/s]。200 ms の定期更新で 1 点ずつ足す（最大 300 点）。
+        /// 縦軸は表示中の値に合わせる。x は実線、y は破線。
+        /// </summary>
+        private sealed class ErrorGraph : FrameworkElement
+        {
+            public const double SpanSec = 60;
+            private const int MaxSamples = 300;
+
+            private struct Sample
+            {
+                public double T, Gx, Gy, Mx, My, C0, C1;
+            }
+
+            private readonly Sample[] buf = new Sample[MaxSamples];
+            private int head, count; // head = 次に書く位置
+            private double dead = double.NaN;
+            private bool deadMain;
+            private double nowSec;
+
+            private static readonly SolidColorBrush CmdBr0 = Rgb(255, 170, 60);
+            private static readonly SolidColorBrush CmdBr1 = Rgb(200, 140, 255);
+            private static readonly SolidColorBrush GridBr = Rgb(70, 70, 75);
+            private static readonly SolidColorBrush DeadBr = MakeDeadBrush();
+            private static readonly Pen GridPen = Frozen(new Pen(GridBr, 1));
+            private static readonly Pen ZeroPen = Frozen(new Pen(Rgb(130, 130, 135), 1));
+
+            private static SolidColorBrush MakeDeadBrush()
+            {
+                var b = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+                b.Freeze();
+                return b;
+            }
+
+            private static Pen Frozen(Pen p) { p.Freeze(); return p; }
+
+            private static Pen LinePen(Brush b, bool dashed)
+            {
+                var p = new Pen(b, 1.5);
+                if (dashed) p.DashStyle = new DashStyle(new double[] { 3, 2 }, 0);
+                p.Freeze();
+                return p;
+            }
+
+            private static readonly Pen PenGx = LinePen(AimBr, false), PenGy = LinePen(AimBr, true);
+            private static readonly Pen PenMx = LinePen(TargetBr, false), PenMy = LinePen(TargetBr, true);
+            private static readonly Pen PenC0 = LinePen(CmdBr0, false), PenC1 = LinePen(CmdBr1, true);
+
+            public ErrorGraph()
+            {
+                SnapsToDevicePixels = true;
+                ClipToBounds = true;
+            }
+
+            /// <summary>1 点足す。無い値は NaN（線が切れる）。deadPx は今の不感帯（mainDead = メインの px）。</summary>
+            public void Add(double tSec, double gx, double gy, double mx, double my, double c0, double c1, double deadPx, bool mainDead)
+            {
+                buf[head] = new Sample { T = tSec, Gx = gx, Gy = gy, Mx = mx, My = my, C0 = c0, C1 = c1 };
+                head = (head + 1) % MaxSamples;
+                if (count < MaxSamples) count++;
+                nowSec = tSec;
+                dead = deadPx;
+                deadMain = mainDead;
+                InvalidateVisual();
+            }
+
+            private Sample At(int i) // i = 0 が最も古い
+            {
+                return buf[(head - count + i + MaxSamples) % MaxSamples];
+            }
+
+            protected override void OnRender(DrawingContext dc)
+            {
+                double w = ActualWidth, h = ActualHeight;
+                if (w < 20 || h < 20) return;
+                dc.DrawRectangle(FieldBr, null, new Rect(0, 0, w, h));
+
+                const double gap = 6;
+                double hTop = Math.Floor((h - gap) * 0.6);
+                var top = new Rect(0, 0, w, hTop);
+                var bot = new Rect(0, hTop + gap, w, h - hTop - gap);
+
+                // 縦の目盛り（10 秒ごと）
+                for (int s = 10; s < SpanSec; s += 10)
+                {
+                    double x = w * (1 - s / SpanSec);
+                    dc.DrawLine(GridPen, new Point(x, 0), new Point(x, h));
+                }
+                dc.DrawLine(GridPen, new Point(0, hTop + gap / 2), new Point(w, hTop + gap / 2));
+
+                // 上段の縮尺：誤差の最大と不感帯の 1.5 倍の大きいほう（最小 2 px）
+                double maxPx = 2;
+                if (!double.IsNaN(dead)) maxPx = Math.Max(maxPx, dead * 1.5);
+                double maxCmd = 0.001;
+                for (int i = 0; i < count; i++)
+                {
+                    var p = At(i);
+                    if (nowSec - p.T > SpanSec) continue;
+                    maxPx = MaxAbs(maxPx, p.Gx, p.Gy, p.Mx, p.My);
+                    maxCmd = MaxAbs(maxCmd, p.C0, p.C1);
+                }
+                maxPx = Nice(maxPx * 1.1);
+                maxCmd = Nice(maxCmd * 1.1);
+
+                // 不感帯の帯とゼロ線
+                if (!double.IsNaN(dead) && dead > 0)
+                {
+                    double y0 = Y(top, dead, maxPx), y1 = Y(top, -dead, maxPx);
+                    dc.DrawRectangle(DeadBr, null, new Rect(0, y0, w, Math.Max(1, y1 - y0)));
+                }
+                dc.DrawLine(ZeroPen, new Point(0, Y(top, 0, maxPx)), new Point(w, Y(top, 0, maxPx)));
+                dc.DrawLine(ZeroPen, new Point(0, Y(bot, 0, maxCmd)), new Point(w, Y(bot, 0, maxCmd)));
+
+                // 線
+                DrawSeries(dc, PenGx, top, maxPx, p => p.Gx);
+                DrawSeries(dc, PenGy, top, maxPx, p => p.Gy);
+                DrawSeries(dc, PenMx, top, maxPx, p => p.Mx);
+                DrawSeries(dc, PenMy, top, maxPx, p => p.My);
+                DrawSeries(dc, PenC0, bot, maxCmd, p => p.C0);
+                DrawSeries(dc, PenC1, bot, maxCmd, p => p.C1);
+
+                // 文字：縮尺と凡例
+                string deadText = double.IsNaN(dead) ? "" : string.Format(CultureInfo.InvariantCulture, "  不感帯 {0:0.#} px（{1}）", dead, deadMain ? "メイン" : "ガイド");
+                DrawLabel(dc, string.Format(CultureInfo.InvariantCulture, "誤差 ±{0:0.##} px", maxPx) + deadText, DimBr, 3, top.Top + 1);
+                DrawLegend(dc, top.Top + 1, new[] { "ガイド", "メイン", "x 実線 / y 破線" }, new Brush[] { AimBr, TargetBr, DimBr });
+                DrawLabel(dc, string.Format(CultureInfo.InvariantCulture, "指令 ±{0:0.####} deg/s", maxCmd), DimBr, 3, bot.Top + 1);
+                DrawLegend(dc, bot.Top + 1, new[] { "軸0 実線", "軸1 破線" }, new Brush[] { CmdBr0, CmdBr1 });
+                DrawLabel(dc, "−60 s", DimBr, 3, h - 14);
+            }
+
+            private void DrawSeries(DrawingContext dc, Pen pen, Rect r, double scale, Func<Sample, double> f)
+            {
+                var g = new StreamGeometry();
+                bool any = false;
+                using (var c = g.Open())
+                {
+                    bool open = false;
+                    for (int i = 0; i < count; i++)
+                    {
+                        var p = At(i);
+                        double age = nowSec - p.T;
+                        double v = f(p);
+                        if (age > SpanSec || double.IsNaN(v)) { open = false; continue; }
+                        var pt = new Point(r.Width * (1 - age / SpanSec), Y(r, v, scale));
+                        if (!open) { c.BeginFigure(pt, false, false); open = true; }
+                        else { c.LineTo(pt, true, false); any = true; }
+                    }
+                }
+                if (!any) return;
+                g.Freeze();
+                dc.DrawGeometry(null, pen, g);
+            }
+
+            private static double Y(Rect r, double v, double scale)
+            {
+                if (v > scale) v = scale;
+                if (v < -scale) v = -scale;
+                return r.Top + r.Height / 2 - v / scale * (r.Height / 2 - 2);
+            }
+
+            private static double MaxAbs(double m, params double[] v)
+            {
+                foreach (var x in v) if (!double.IsNaN(x) && Math.Abs(x) > m) m = Math.Abs(x);
+                return m;
+            }
+
+            /// <summary>1, 2, 5 × 10^n に切り上げる（縮尺が細かく揺れないように）。</summary>
+            private static double Nice(double v)
+            {
+                double e = Math.Pow(10, Math.Floor(Math.Log10(v)));
+                double m = v / e;
+                return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * e;
+            }
+
+            private void DrawLegend(DrawingContext dc, double y, string[] names, Brush[] brushes)
+            {
+                double x = ActualWidth - 4;
+                for (int i = names.Length - 1; i >= 0; i--)
+                {
+                    var ft = Label(names[i], brushes[i], 11);
+                    x -= ft.Width + 10;
+                    dc.DrawText(ft, new Point(x, y));
+                }
+            }
+
+            private void DrawLabel(DrawingContext dc, string text, Brush b, double x, double y)
+            {
+                dc.DrawText(Label(text, b, 11), new Point(x, y));
             }
 
             private FormattedText Label(string text, Brush brush, double size)

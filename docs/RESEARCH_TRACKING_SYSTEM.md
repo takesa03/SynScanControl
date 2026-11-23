@@ -181,7 +181,7 @@ STK 形式の 4 列 CSV（`Time (UTCG)`, `Range (km)`, `Right Ascen (deg)`, `Dec
 | V-4 | **オフセットは位置として保持・累積する。** 24 分角のパルスはそのまま残り、SatelliteTracker が元の軌道へ引き戻すことはない |
 | V-5 | 指令から動き出しまで約 10〜40 ms（`AzimuthAltitudeGet` で読んだ値、USB）。停止側も同程度。運用は USB のみで、Wi-Fi は測定対象外 |
 | V-6 | 架台時計は `SWMountClockGet` で Unix ms を返し、SatelliteTracker の同期後は PC − 17 ms とよくそろう。**ただし PC 時刻が NTP（3 サーバー）に対して約 0.2 s ずれていた**（最後の同期から約 1 時間 50 分）。0.2 s は ISS で約 11 分角。撮影直前の PC 再同期 → 架台時計の同期が必要 |
-| V-7 | 未実施 |
+| V-7 | **任意に変更（2026-11-23）。** 本アプリは `MoveAxis` と問い合わせしか送らず、追尾中の `MoveAxis` の挙動は V-1〜V-4 の実測で分かったため。残る価値は `TrackTrailPointsStatusGet` の意味（追尾中も 0）を知り、追尾中・パス終了を検出することだけ。必要になったら、ソースを探すか、試験走行の前・中・後の応答を記録して調べる |
 
 その他：試験走行を開始すると、SynScan Pro は架台をパスの始点へ自動で導入する。追尾中も `TrackTrailPointsStatusGet` は 0 を返した（状態の意味は未確認）。
 

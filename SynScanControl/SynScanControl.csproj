@@ -126,6 +126,7 @@
     <Compile Include="VideoSession.cs" />
     <Compile Include="AutoCenterSession.cs" />
     <Compile Include="TrackingPanel.cs" />
+    <Compile Include="PanelSettings.cs" />
     <Compile Include="AutoCenterSetup.cs" />
     <Compile Include="FormSetup.cs">
       <SubType>Form</SubType>

@@ -40,12 +40,12 @@ namespace SynScanControl
         /// <summary>パネルが最前面か（開いていなければ false）。</summary>
         public static bool PanelTopmost { get { return instance != null && instance.Topmost; } }
 
-        /// <summary>パネルを開く（開いていれば前に出す）。引数は下の行のボタンで開く画面（セットアップ、旧メイン画面）。</summary>
-        public static void ShowPanel(Action openSetup, Action openOther)
+        /// <summary>パネルを開く（開いていれば前に出す）。引数は下の行の「設定…」ボタンで開く画面（セットアップ）。</summary>
+        public static void ShowPanel(Action openSetup)
         {
             if (instance == null)
             {
-                instance = new TrackingPanel(openSetup, openOther);
+                instance = new TrackingPanel(openSetup);
                 // WinForms のメッセージループの中で WPF のキー入力（Esc、Tab）を通す
                 System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(instance);
                 instance.Show();
@@ -106,7 +106,7 @@ namespace SynScanControl
 
         // ---------------------------------------------------------------- 部品
 
-        private readonly Action openSetup, openOther;
+        private readonly Action openSetup;
         private bool closeConfirmed;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
 
@@ -142,10 +142,9 @@ namespace SynScanControl
         private readonly Stopwatch fpsClock = Stopwatch.StartNew();
         private double fpsLastSec;
 
-        private TrackingPanel(Action openSetup, Action openOther)
+        private TrackingPanel(Action openSetup)
         {
             this.openSetup = openSetup;
-            this.openOther = openOther;
 
             Title = "ISS 追尾パネル  " + AppInfo.VersionText;
             Icon = AppInfo.WpfIcon;
@@ -385,7 +384,6 @@ namespace SynScanControl
             buttonArrange.ToolTip = "このパネルを、いまのモニタの作業領域の右 1/3 に置く（ほかのウィンドウは動かさない）";
             buttons.Children.Add(buttonArrange);
             buttons.Children.Add(MakeButton("設定…", (s, e) => { if (openSetup != null) openSetup(); }));
-            buttons.Children.Add(MakeButton("その他…", (s, e) => { if (openOther != null) openOther(); }));
             var bottom = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
             var calRow = new DockPanel();
             DockPanel.SetDock(buttons, Dock.Right);

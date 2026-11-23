@@ -8,9 +8,6 @@
     <Setting Name="Svbony_Interval_Add" Type="System.Int32" Scope="Application">
       <Value Profile="(Default)">250</Value>
     </Setting>
-    <Setting Name="Ascom_Interval" Type="System.Int32" Scope="Application">
-      <Value Profile="(Default)">500</Value>
-    </Setting>
     <Setting Name="Gain" Type="System.String" Scope="User">
       <Value Profile="(Default)">0</Value>
     </Setting>

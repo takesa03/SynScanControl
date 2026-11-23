@@ -446,3 +446,36 @@ SharpCap 取り込みの実機試験（[GUIDE_CAMERA.md](GUIDE_CAMERA.md) §5.4�
 - 出力ごとの項目の表示切り替え、タスクバーとタイトルバーのアイコン。
 - SVBONY の 16 ビット経路（Mars-C II は SharpCap が使うので開かない）。
 - 8 ビットへ切り替えた直後、試験スクリプトがフレームサイズ 0・fps 0 を読んだ。取得数は増えていたのでスクリプト側の読み取りの問題と見ているが、原因は未確認。
+
+## 17. 旧メイン画面と SDK の整理、バージョン 1.1.0（2026-11-23）
+
+§13 で残した旧メイン画面（「その他…」）を取り除いた。以後、§4〜§13 にある「その他…」「FormMain」「ASCOM」の記述は履歴として読む。
+
+### 決めたこと
+
+- **旧メイン画面（`FormMain`）と ASCOM を削除する。** 架台は USB 接続のみで、パネルとセットアップは UDP（MoveAxis）か SatelliteTracker のボタンだけを使うため。パネルの「その他…」も外した。
+- **各社カメラ SDK は同梱しない。** SVBONY の `.lib` へのリンクと、OpenCV（旧 API だけが使っていた）を外した。SDK の DLL は実行時に探して読み込む。
+- Release のビルドでは、`lib/x64` にあれば SDK の DLL を出力へコピーする（開発用）。発行は `tools\publish.ps1` が SDK の DLL を除く。`lib/` は Git 管理外のまま。
+- バージョンを 1.1.0 にする（`v1.0.0` のタグは §16 までの内容）。
+
+### 変えたところ
+
+| ファイル | 内容 |
+|---|---|
+| `FormMain.*`、`Ascom_util.cs` | 削除。`SynScanControl.csproj` の ASCOM 参照 13 件、`packages.config` の ASCOM.Platform、`Ascom_Interval` の設定も削除 |
+| `SVBONY_DLL.cpp/.h`、`SvbonyDll.cs` | 削除（旧 API の `open()`・`take()` など）。`SVBONY_DLL.vcxproj` から `SVBCameraSDK.lib` のリンク、遅延ロード、OpenCV のパスと DLL コピーを削除 |
+| `Program.cs`、`TrackingPanel.cs` | 旧メイン画面を開く処理と「その他…」ボタンを削除。`ShowPanel` は「設定…」の分だけ受ける |
+| `SatelliteTracker_util.cs` | `FormMain` に依存していた通知のデリゲートを削除（旧メイン画面を開かないと、ボタンの検出が毎回失敗する経路があった） |
+| `tools/publish.ps1` | 新規。Release をビルドし、SDK の DLL などを除いて `publish\` に集める |
+| `docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`README.md`、`CLAUDE.md` | 現在の構成に書き直した |
+
+### 確認
+
+- Release をビルドした。警告は `SatelliteTracker_util.cs` の CS0168 の 1 件だけ（前は 3 件）。exe は 1.1.0.N。
+- ビルド後の `SVBONYDLL.dll` に、`opencv_world` と `delayimp` の文字列は無い。
+- `publish.ps1` の出力は `SynScanControl.exe`、`SynScanControl.exe.config`、`SVBONYDLL.dll` の 3 つだけ。
+
+### 確かめていないこと
+
+- 起動して、パネルとセットアップが今までどおり動くこと（実機なし）。
+- SatelliteTracker のボタン検出（SatelliteTracker が必要）。

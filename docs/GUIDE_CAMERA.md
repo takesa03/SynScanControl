@@ -39,7 +39,7 @@ SVBONYDLL.dll (C++)
 
 - **カメラは ID 文字列で開く。** 「最初に見つかったカメラを開く」動作はありません（FR-C4）。
 - **各社 SDK の DLL は実行時に `LoadLibrary` で読み込む。** DLL が無いメーカーは一覧に出ないだけで、他は動きます（FR-C8）。探す順は「SVBONYDLL.dll のフォルダ → `gc_AddSdkSearchDir` で追加したフォルダ → 通常の DLL 検索順」です。
-  - 既存コードが静的リンクしている `SVBCameraSDK.dll` も遅延ロード（`/DELAYLOAD`）にしたので、無くても SVBONYDLL.dll は読み込めます（既存の `open()` を呼ぶと失敗する）。
+  - SVBONY の `SVBCameraSDK.dll` も同じ方式です（旧 API の静的リンクは v1.1.0 で取り除きました）。無くても `SVBONYDLL.dll` は読み込めます。
 - **`gc_Open` はその ID のメーカーだけを読み込み・走査する。** 他社の SDK には触れません。`gc_EnumerateCameras` は全メーカーを走査しますが、本アプリで開いているカメラがあるメーカーは再走査しません。
 - **ウィンドウと SER は同じ ID を何度でも開ける。** 1 本の動画から「メイン領域」と「ガイド領域」を別々に取り込むためです。カメラは同じ ID を 2 回開けません。
 - **取得は映像源ごとの専用スレッド。** 取得中の設定変更（露出、ゲイン、ROI など）はコマンドとして取得スレッドに渡し、フレームの合間に実行します。取得中に ROI を変えると、内部で取得を止めて設定して再開します。
@@ -99,10 +99,12 @@ SVBONYDLL.dll (C++)
 | メーカー | DLL | 置き場所 |
 |---|---|---|
 | QHYCCD | `qhyccd.dll`（x64） | `lib\x64\qhyccd.dll` に置くと、ビルド時に出力フォルダへコピーされる |
-| SVBONY | `SVBCameraSDK.dll`（x64） | `lib\x64\`（既存） |
-| Player One | `PlayerOneCamera.dll` | `lib\x64\`（Phase 5 で対応予定。コピーだけ準備済み） |
+| SVBONY | `SVBCameraSDK.dll`（x64） | `lib\x64\SVBCameraSDK.dll` に置くと、ビルド時に出力フォルダへコピーされる（開発用） |
+| Player One | PlayerOneCamera.dll | lib\x64\（Phase 5 で対応予定。コピーだけ準備済み） |
 
-- 公式 SDK は計画書の「参考（SDK の入手先）」から入手します。版数とライセンスを確認してから `lib\x64\` に置いてください（リポジトリに含めるかは未決事項）。
+`lib\x64` は Git 管理外です。発行（`tools\publish.ps1`）では、これらの DLL を除きます。
+
+- 公式 SDK は計画書の「参考（SDK の入手先）」から入手します。版数とライセンスを確認してから `lib\x64\` に置いてください（リポジトリには含めません）。
 - **開発中の確認だけなら、SharpCap 同梱の DLL を読ませることもできます。** 映像入力画面の「SDK フォルダ追加…」で `C:\Program Files\SharpCap 4.1 (64 bit)` を選ぶか、試験コンソールで `--sdk-dir` を指定します。2026-11-22 時点の同梱版は qhyccd.dll 25.3.24（x64、依存はシステム DLL のみ）で、使う関数はすべて公開されていることを確認済みです。
 - ウィンドウ取り込みと SER は OS の機能と内蔵の処理だけで動きます（追加の DLL は不要）。
 

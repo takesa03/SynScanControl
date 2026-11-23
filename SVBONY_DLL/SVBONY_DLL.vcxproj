@@ -129,7 +129,7 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
-      <AdditionalIncludeDirectories>..\include;../opencv/build/include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\include</AdditionalIncludeDirectories>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <SupportJustMyCode>true</SupportJustMyCode>
       <CompileAsManaged>
@@ -141,16 +141,13 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalLibraryDirectories>../opencv/build/x64/vc15/lib;..\lib\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <DelayLoadDLLs>SVBCameraSDK.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
-      <AdditionalDependencies>SVBCameraSDK.lib;delayimp.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /D "$(SolutionDir)lib\x64\SVBCameraSDK.dll" "$(OutDir)"
+      <Command>if exist "$(SolutionDir)lib\x64\SVBCameraSDK.dll" xcopy /Y /D "$(SolutionDir)lib\x64\SVBCameraSDK.dll" "$(OutDir)"
 if exist "$(SolutionDir)lib\x64\qhyccd.dll" xcopy /Y /D "$(SolutionDir)lib\x64\qhyccd.dll" "$(OutDir)"
-if exist "$(SolutionDir)lib\x64\PlayerOneCamera.dll" xcopy /Y /D "$(SolutionDir)lib\x64\PlayerOneCamera.dll" "$(OutDir)"
-xcopy /Y /D "$(SolutionDir)opencv\build\x64\vc15\bin\opencv_world460d.dll" "$(OutDir)"</Command>
-      <Message>実行時 DLL (SVBCameraSDK / OpenCV) を出力フォルダへコピー</Message>
+if exist "$(SolutionDir)lib\x64\PlayerOneCamera.dll" xcopy /Y /D "$(SolutionDir)lib\x64\PlayerOneCamera.dll" "$(OutDir)"</Command>
+      <Message>各社 SDK の DLL (SVBONY / QHY / Player One、lib\x64 にあれば) を出力フォルダへコピー（開発用。発行では tools\publish.ps1 が除外する）</Message>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -164,7 +161,7 @@ xcopy /Y /D "$(SolutionDir)opencv\build\x64\vc15\bin\opencv_world460d.dll" "$(Ou
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>..\include;../opencv/build/include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\include</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -172,16 +169,13 @@ xcopy /Y /D "$(SolutionDir)opencv\build\x64\vc15\bin\opencv_world460d.dll" "$(Ou
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalLibraryDirectories>../opencv/build/x64/vc15/lib;..\lib\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <DelayLoadDLLs>SVBCameraSDK.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
-      <AdditionalDependencies>SVBCameraSDK.lib;delayimp.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /D "$(SolutionDir)lib\x64\SVBCameraSDK.dll" "$(OutDir)"
+      <Command>if exist "$(SolutionDir)lib\x64\SVBCameraSDK.dll" xcopy /Y /D "$(SolutionDir)lib\x64\SVBCameraSDK.dll" "$(OutDir)"
 if exist "$(SolutionDir)lib\x64\qhyccd.dll" xcopy /Y /D "$(SolutionDir)lib\x64\qhyccd.dll" "$(OutDir)"
-if exist "$(SolutionDir)lib\x64\PlayerOneCamera.dll" xcopy /Y /D "$(SolutionDir)lib\x64\PlayerOneCamera.dll" "$(OutDir)"
-xcopy /Y /D "$(SolutionDir)opencv\build\x64\vc15\bin\opencv_world460.dll" "$(OutDir)"</Command>
-      <Message>実行時 DLL (SVBCameraSDK / OpenCV) を出力フォルダへコピー</Message>
+if exist "$(SolutionDir)lib\x64\PlayerOneCamera.dll" xcopy /Y /D "$(SolutionDir)lib\x64\PlayerOneCamera.dll" "$(OutDir)"</Command>
+      <Message>各社 SDK の DLL (SVBONY / QHY / Player One、lib\x64 にあれば) を出力フォルダへコピー（開発用。発行では tools\publish.ps1 が除外する）</Message>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -190,7 +184,6 @@ xcopy /Y /D "$(SolutionDir)opencv\build\x64\vc15\bin\opencv_world460.dll" "$(Out
   <ItemGroup>
     <ClInclude Include="framework.h" />
     <ClInclude Include="pch.h" />
-    <ClInclude Include="SVBONY_DLL.h" />
     <ClInclude Include="GuideCameraApi.h" />
     <ClInclude Include="GcCamera.h" />
   </ItemGroup>
@@ -202,7 +195,6 @@ xcopy /Y /D "$(SolutionDir)opencv\build\x64\vc15\bin\opencv_world460.dll" "$(Out
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="SVBONY_DLL.cpp" />
     <ClCompile Include="GcEngine.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>

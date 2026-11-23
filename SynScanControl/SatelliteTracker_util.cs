@@ -1,5 +1,4 @@
-﻿using ASCOM.DeviceInterface;
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -36,14 +35,6 @@ namespace SynScanControl
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
-        //delegate
-        static UpdateSatelliteTrackerInfo _UpdateSatelliteTrackerInfo;
-
-        static public void Setup_delegate(FormMain f)
-        {
-            _UpdateSatelliteTrackerInfo = new UpdateSatelliteTrackerInfo(f.UpdateSatelliteTrackerInfo);
-        }
-
         /// <summary>
         /// SatelliteTrackerアプリのウィンドウを検索する
         /// </summary>
@@ -58,8 +49,6 @@ namespace SynScanControl
 
                 //メインウィンドウのキャプション表示
                 Window main = GetWindow(mainWindowHandle);
-                _UpdateSatelliteTrackerInfo(main.Title);
-
                 // 操作対象のボタンを探す
                 FindTargetButton(GetWindow(mainWindowHandle));
 
@@ -76,7 +65,6 @@ namespace SynScanControl
                 RightButton = new IntPtr();
                 SpeedUpButton = new IntPtr();
                 SpeedDownButton = new IntPtr();
-                _UpdateSatelliteTrackerInfo("");
 
                 MessageBox.Show("SatelliteTrackerが見つかりません", "FindSatelliteTracker", MessageBoxButtons.OK, MessageBoxIcon.Error);
 

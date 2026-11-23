@@ -105,15 +105,15 @@ int EnumerateWindows(GcWindowInfo* list, int maxCount);
 class SerWriter {
 public:
 	~SerWriter() { Close(); }
-	// bayer は GC_BAYER_*。8bit モノクロ / RAW のみ。
-	bool Open(const std::wstring& path, int width, int height, int bayer, std::string& error);
+	// bayer は GC_BAYER_*。モノクロ / RAW の 8bit または 16bit（リトルエンディアン）。
+	bool Open(const std::wstring& path, int width, int height, int bayer, int bpp, std::string& error);
 	bool WriteFrame(const uint8_t* data, size_t bytes, long long utcFileTime, std::string& error);
 	void Close();
 	bool IsOpen() const { return file_ != INVALID_HANDLE_VALUE; }
 	long long Frames() const { return (long long)times_.size(); }
 private:
 	HANDLE file_ = INVALID_HANDLE_VALUE;
-	int width_ = 0, height_ = 0;
+	int width_ = 0, height_ = 0, bytesPerPixel_ = 1;
 	std::vector<long long> times_;
 };
 

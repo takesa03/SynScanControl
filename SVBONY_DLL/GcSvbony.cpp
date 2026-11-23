@@ -82,7 +82,11 @@ public:
 			if (api_.GetPixelSize(id_, &px) == SVB_SUCCESS) pixelUm_ = px;
 		}
 		api_.SetMode(id_, SVB_MODE_NORMAL);
-		r = api_.SetImageType(id_, p.IsColorCam ? SVB_IMG_RAW8 : SVB_IMG_Y8);
+		color_ = p.IsColorCam != SVB_FALSE;
+		can16_ = false;
+		for (int i = 0; i < 8 && p.SupportedVideoFormat[i] != SVB_IMG_END; i++)
+			if (p.SupportedVideoFormat[i] == (color_ ? SVB_IMG_RAW16 : SVB_IMG_Y16)) can16_ = true;
+		r = api_.SetImageType(id_, color_ ? SVB_IMG_RAW8 : SVB_IMG_Y8);
 		if (r != SVB_SUCCESS) { error = SvbErr("SVBSetOutputImageType(8bit)", r); return false; }
 		// 制御項目の範囲を取得しておく
 		int n = 0;
@@ -112,7 +116,7 @@ public:
 		c.isColor = bayer_ != GC_BAYER_NONE;
 		c.bayer = bayer_;
 		c.maxBin = maxBin_;
-		c.bitDepth = 8;
+		c.bitDepth = can16_ ? 16 : 8;
 		c.widthAlign = 8;
 		c.heightAlign = 2;
 		c.pixelSizeUm = pixelUm_;
@@ -126,6 +130,11 @@ public:
 
 	int GetControlCaps(int control, GcControlCaps& c) override {
 		memset(&c, 0, sizeof(c));
+		if (control == GC_CTL_BIT_DEPTH) {
+			c.supported = 1; c.writable = can16_ ? 1 : 0;
+			c.minValue = 8; c.maxValue = can16_ ? 16 : 8; c.step = 8; c.value = bits_;
+			return GC_OK;
+		}
 		SVB_CONTROL_TYPE t;
 		if (!SvbControlType(control, t)) return GC_ERR_UNSUPPORTED;
 		const SVB_CONTROL_CAPS* sc = FindCaps(t);
@@ -141,6 +150,16 @@ public:
 	}
 
 	int SetControl(int control, double value) override {
+		if (control == GC_CTL_BIT_DEPTH) {
+			int bits = (int)(value + 0.5);
+			if (bits != 8 && bits != 16) return GC_ERR_ARG;
+			if (bits == 16 && !can16_) return GC_ERR_UNSUPPORTED;
+			SVB_IMG_TYPE t = bits == 16 ? (color_ ? SVB_IMG_RAW16 : SVB_IMG_Y16) : (color_ ? SVB_IMG_RAW8 : SVB_IMG_Y8);
+			int r = api_.SetImageType(id_, t);
+			if (r != SVB_SUCCESS) { SetError(SvbErr("SVBSetOutputImageType", r)); return GC_ERR_SDK; }
+			bits_ = bits;
+			return GC_OK;
+		}
 		SVB_CONTROL_TYPE t;
 		if (!SvbControlType(control, t) || !FindCaps(t)) return GC_ERR_UNSUPPORTED;
 		int r = api_.SetControlValue(id_, t, (long)(value + (value >= 0 ? 0.5 : -0.5)), SVB_FALSE);
@@ -149,6 +168,7 @@ public:
 	}
 
 	int GetControl(int control, double& value) override {
+		if (control == GC_CTL_BIT_DEPTH) { value = bits_; return GC_OK; }
 		SVB_CONTROL_TYPE t;
 		if (!SvbControlType(control, t) || !FindCaps(t)) return GC_ERR_UNSUPPORTED;
 		long v = 0;
@@ -193,7 +213,7 @@ public:
 		return GC_OK;
 	}
 
-	size_t FrameBufferSize() override { return (size_t)roi_.width * roi_.height; }
+	size_t FrameBufferSize() override { return (size_t)roi_.width * roi_.height * (bits_ / 8); }
 
 	int GetFrame(uint8_t* buf, size_t size, GcFrameInfo& info, int timeoutMs) override {
 		if (!video_) return GC_ERR_GENERAL;
@@ -204,7 +224,7 @@ public:
 		if (r != SVB_SUCCESS) { SetError(SvbErr("SVBGetVideoData", r)); return GC_ERR_SDK; }
 		info.width = roi_.width;
 		info.height = roi_.height;
-		info.bpp = 8;
+		info.bpp = bits_;
 		info.channels = 1;
 		info.bytes = (int)need;
 		info.bayer = ShiftBayer(bayer_, roi_.x, roi_.y);
@@ -226,6 +246,8 @@ private:
 	std::vector<SVB_CONTROL_CAPS> caps_;
 	Roi roi_;
 	bool video_ = false;
+	bool color_ = false, can16_ = false;
+	int bits_ = 8;
 };
 
 class SvbProvider : public ICameraProvider {

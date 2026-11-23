@@ -111,7 +111,7 @@ namespace SynScanControl
                 settings = VideoSourceSettings.Get(id);
                 roiWarning = sizeWarning = "";
                 supported.Clear();
-                foreach (var c in new[] { GcControl.ExposureUs, GcControl.Gain, GcControl.UsbTraffic, GcControl.PlaySpeed })
+                foreach (var c in new[] { GcControl.ExposureUs, GcControl.Gain, GcControl.UsbTraffic, GcControl.PlaySpeed, GcControl.BitDepth })
                 {
                     GcControlCaps cc;
                     if (cam.TryGetControlCaps(c, out cc)) supported.Add(c);
@@ -157,6 +157,15 @@ namespace SynScanControl
             if (settings.Gain.HasValue && Supports(GcControl.Gain)) TrySet(GcControl.Gain, settings.Gain.Value);
             if (settings.UsbTraffic.HasValue && Supports(GcControl.UsbTraffic)) TrySet(GcControl.UsbTraffic, settings.UsbTraffic.Value);
             if (settings.PlaySpeed.HasValue && Supports(GcControl.PlaySpeed)) TrySet(GcControl.PlaySpeed, settings.PlaySpeed.Value);
+            // ビット深度: 保存値、なければガイドカメラは 16bit（ストレッチしても階調が粗くならない）
+            GcControlCaps bc;
+            if (cam.TryGetControlCaps(GcControl.BitDepth, out bc) && bc.writable != 0)
+            {
+                int bits = settings.BitDepth ?? (role == VideoRole.Guide && bc.maxValue >= 16 ? 16 : 8);
+                if (bits == 16 && bc.maxValue >= 16) TrySet(GcControl.BitDepth, 16);
+            }
+            var st = DisplayStretch.For(role);
+            if (st != null) st.FromText(settings.Stretch);
             if (settings.HasRoi)
             {
                 try { cam.SetRoi(settings.RoiX, settings.RoiY, settings.RoiW, settings.RoiH, settings.Bin); }
@@ -200,8 +209,18 @@ namespace SynScanControl
                 case GcControl.Gain: settings.Gain = value; break;
                 case GcControl.UsbTraffic: settings.UsbTraffic = value; break;
                 case GcControl.PlaySpeed: settings.PlaySpeed = value; break;
+                case GcControl.BitDepth: settings.BitDepth = (int)value; break;
             }
             Save();
+        }
+
+        /// <summary>表示のストレッチを保存する（ヒストグラム操作部で変えたとき）。</summary>
+        public void SaveStretch()
+        {
+            var st = DisplayStretch.For(role);
+            if (Camera == null || st == null) return;
+            settings.Stretch = st.ToText();
+            VideoSourceSettings.Put(Camera.Id, settings);
         }
 
         public void SetFpsLimit(double fps)

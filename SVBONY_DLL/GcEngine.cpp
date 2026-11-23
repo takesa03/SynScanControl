@@ -118,6 +118,7 @@ public:
 		std::lock_guard<std::mutex> lk(m_);
 		path_ = path;
 		width_ = height_ = 0;
+		bpp_ = 8;
 		recorded_ = 0; dropped_ = 0;
 		error_.clear();
 		quit_ = false;
@@ -143,8 +144,9 @@ public:
 		if (!active_.load()) return;
 		std::lock_guard<std::mutex> lk(m_);
 		if (!active_ || quit_) return;
-		if (width_ == 0) { width_ = info.width; height_ = info.height; bayer_ = info.bayer; }
-		if (info.width != width_ || info.height != height_ || info.bpp != 8 || info.channels != 1 ||
+		if (width_ == 0) { width_ = info.width; height_ = info.height; bayer_ = info.bayer; bpp_ = info.bpp; }
+		if (info.width != width_ || info.height != height_ || info.bpp != bpp_ || (bpp_ != 8 && bpp_ != 16) ||
+			info.channels != 1 ||
 			queue_.size() >= kMaxQueue) {
 			dropped_++;
 			return;
@@ -187,7 +189,7 @@ private:
 			}
 			std::string err;
 			bool ok = !failed;
-			if (ok && !w.IsOpen()) ok = w.Open(path_, width_, height_, bayer_, err);
+			if (ok && !w.IsOpen()) ok = w.Open(path_, width_, height_, bayer_, bpp_, err);
 			if (ok) ok = w.WriteFrame(it.data.data(), it.data.size(), it.utc, err);
 			if (!ok) failed = true; // 一度失敗したら以降は書かない（ディスク満杯など）
 			std::lock_guard<std::mutex> lk(m_);
@@ -204,7 +206,7 @@ private:
 	std::deque<Item> queue_;
 	std::vector<std::vector<uint8_t>> free_;
 	std::wstring path_;
-	int width_ = 0, height_ = 0, bayer_ = 0;
+	int width_ = 0, height_ = 0, bayer_ = 0, bpp_ = 8;
 	long long recorded_ = 0, dropped_ = 0;
 	std::string error_;
 	std::atomic<bool> active_{ false };
@@ -274,6 +276,25 @@ public:
 		}, err);
 		actual = *out;
 		return r;
+	}
+
+	// ビット深度の変更。SDK によっては取得中に変えられないので停止・再開を挟み、バッファも作り直す
+	int SetBitDepth(int bits, std::string& err) {
+		return Run([this, bits](ICamera& c) {
+			bool live = running_;
+			if (live) c.StopStream();
+			int e = c.SetControl(GC_CTL_BIT_DEPTH, bits);
+			{
+				std::lock_guard<std::mutex> d(detMtx_);
+				detResetReq_ = true;
+			}
+			ResizeBuffers();
+			if (live) {
+				int e2 = c.StartStream();
+				if (e == GC_OK) e = e2;
+			}
+			return e;
+		}, err);
 	}
 
 	int Start(std::string& err) {
@@ -544,8 +565,17 @@ private:
 			roi = curRoi_;
 		}
 		if (detector_.Params().mode == GC_DETECT_OFF) return false;
-		if (info.bpp != 8 || info.channels != 1 || info.width <= 0 || info.height <= 0) return false;
-		detector_.Process(write_.data(), info.width, info.height, info.width, det);
+		if ((info.bpp != 8 && info.bpp != 16) || info.channels != 1 || info.width <= 0 || info.height <= 0) return false;
+		const uint8_t* img = write_.data();
+		if (info.bpp == 16) {
+			// 検出は 8bit で行う（上位 8bit。8bit 出力と同じ明るさになり、閾値をそのまま使える）
+			size_t n = (size_t)info.width * info.height;
+			if (det8_.size() < n) det8_.resize(n);
+			const uint8_t* s = write_.data();
+			for (size_t i = 0; i < n; i++) det8_[i] = s[i * 2 + 1];
+			img = det8_.data();
+		}
+		detector_.Process(img, info.width, info.height, info.width, det);
 		det.utcFileTime = info.utcFileTime;
 		det.qpcMs = info.qpcMs;
 		int bin = roi.bin < 1 ? 1 : roi.bin;
@@ -571,6 +601,7 @@ private:
 	std::mutex fMtx_;
 	std::condition_variable fCv_;
 	std::vector<uint8_t> write_, ready_;
+	std::vector<uint8_t> det8_; // 16bit のとき検出に渡す 8bit 画像（取得スレッドだけで使う）
 	GcFrameInfo readyInfo_ = {};
 	bool readyValid_ = false, readyUnread_ = false, closing_ = false;
 	long long frameNo_ = 0, captured_ = 0, framesRead_ = 0, skipped_ = 0, sdkDropped_ = -1, errors_ = 0;
@@ -804,7 +835,9 @@ GC_API int gc_SetControl(int handle, int control, double value) {
 	auto s = Find(handle);
 	if (!s) return GC_ERR_HANDLE;
 	std::string err;
-	int r = s->Run([control, value](ICamera& c) { return c.SetControl(control, value); }, err);
+	int r = control == GC_CTL_BIT_DEPTH
+		? s->SetBitDepth((int)(value + 0.5), err)
+		: s->Run([control, value](ICamera& c) { return c.SetControl(control, value); }, err);
 	return r < 0 ? Fail(r, err.empty() ? "この制御項目は使えません" : err) : r;
 }
 

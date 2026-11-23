@@ -29,11 +29,8 @@ using System.Runtime.InteropServices;
 //      ビルド番号
 //      リビジョン
 //
-// すべての値を指定するか、次を使用してビルド番号とリビジョン番号を既定に設定できます
-// 既定値にすることができます:
-// [assembly: AssemblyVersion("1.0.*")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+// バージョンは SynScanControl.csproj の IncrementRevision がビルドごとに obj\...\VersionInfo.g.cs へ書き出す
+// （Major.Minor.Build は csproj の VersionMajorMinorBuild、Revision は revision.txt）。ここには書かない。
 
 // U2: WPF のパネルを開いたときに、プロセスの DPI の扱いを WPF が変えないようにする
 // （既存の WinForms 画面は DPI 非対応のまま。変わると開いている画面の大きさが変わる）

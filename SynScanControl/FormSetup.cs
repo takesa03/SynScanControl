@@ -57,7 +57,8 @@ namespace SynScanControl
 
         private FormSetup()
         {
-            Text = "セットアップ";
+            Text = "セットアップ  " + AppInfo.VersionText;
+            if (AppInfo.Icon != null) Icon = AppInfo.Icon;
             ClientSize = new Size(1120, 800);
             MinimumSize = new Size(760, 520);
             StartPosition = FormStartPosition.CenterScreen;

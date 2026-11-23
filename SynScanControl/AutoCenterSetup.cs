@@ -23,8 +23,14 @@ namespace SynScanControl
             Minimum = (decimal)AutoCenterSession.ButtonRateMin, Maximum = (decimal)AutoCenterSession.ButtonRateMax,
             DecimalPlaces = 4, Increment = 0.01m, Value = 0.1m, Width = 80,
         };
-        private readonly CheckBox checkAltQuery = new CheckBox { Text = "高度は SynScan Pro に問い合わせる（FR-G4）", AutoSize = true, Checked = true };
+        private readonly CheckBox checkAltQuery = new CheckBox { Text = "高度は SynScan Pro に問い合わせる", AutoSize = true, Checked = true };
         private readonly Label labelConn = new Label { AutoSize = true, Padding = new Padding(0, 6, 0, 0) };
+        // SatelliteTracker ボタン出力のときだけ表示する見出しと行
+        private readonly Control sectionButtons, rowButtons;
+        // 出力ごとの説明。それぞれ独立したラベルで、選んだ出力のものだけ表示する
+        private readonly Label noteUdp = Note("SynScan Pro（UDP）へは MoveAxis の速度指令だけを送ります。");
+        private readonly Label noteSim = Note("模擬架台は試験用です。架台につながず、ISS の動きを模擬します。");
+        private readonly Label noteButtons = Note("SatelliteTracker の方向ボタンを外から押して架台を動かします。");
 
         private readonly Button buttonCalGuide = new Button { Text = "ガイドを校正", Width = 110 };
         private readonly Button buttonCalMain = new Button { Text = "メインを校正", Width = 110 };
@@ -54,13 +60,16 @@ namespace SynScanControl
         public AutoCenterSetup(IWin32Window owner)
         {
             this.owner = owner;
-            comboOutput.Items.AddRange(new object[] { "SynScan Pro (UDP)", "模擬架台", "SatelliteTracker ボタン (案A)" });
+            comboOutput.Items.AddRange(new object[] { "SynScan Pro (UDP)", "模擬架台", "SatelliteTracker ボタン" });
             comboOutput.SelectedIndex = 0;
 
+            sectionButtons = Section("SatelliteTracker ボタン出力の設定");
+            rowButtons = IndentRow(Cap("ボタンの速さ [deg/s]"), numButtonRate, checkAltQuery);
             ConnectPage = Page(null,
                 Row(Cap("出力"), comboOutput, Cap("ホスト"), textHost, Cap("ポート"), numPort, buttonConnect, buttonDisconnect, labelConn),
-                Row(Cap("案A: ボタンの速さ [deg/s]"), numButtonRate, checkAltQuery),
-                Note("SynScan Pro（UDP）へは MoveAxis の速度指令だけを送ります。模擬架台は試験用です。"));
+                sectionButtons,
+                rowButtons,
+                noteUdp, noteSim, noteButtons);
             CalibrationPage = Page(labelStatusCal,
                 Row(buttonCalGuide, buttonCalMain, buttonCalAbort),
                 Row(Cap("ガイド:"), labelCalGuide),
@@ -206,10 +215,15 @@ namespace SynScanControl
             bool conn = session.IsConnected;
             bool cal = controller.Calibrating, auto = controller.Enabled;
             comboOutput.Enabled = !conn;
+            if (sectionButtons.Visible != IsButtons) sectionButtons.Visible = rowButtons.Visible = IsButtons;
+            bool udp = !IsSim && !IsButtons;
+            if (noteUdp.Visible != udp) noteUdp.Visible = udp;
+            if (noteSim.Visible != IsSim) noteSim.Visible = IsSim;
+            if (noteButtons.Visible != IsButtons) noteButtons.Visible = IsButtons;
             textHost.Enabled = !conn && !IsSim;
             DarkTheme.SetEnabled(numPort, !conn && !IsSim);
             DarkTheme.SetEnabled(numButtonRate, !conn && IsButtons);
-            checkAltQuery.Enabled = !conn && IsButtons;
+            DarkTheme.SetEnabled(checkAltQuery, !conn && IsButtons);
             buttonConnect.Enabled = !conn;
             buttonDisconnect.Enabled = conn && !cal;
             buttonCalGuide.Enabled = buttonCalMain.Enabled = conn && !cal && !auto;
@@ -307,6 +321,19 @@ namespace SynScanControl
         {
             var p = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 2) };
             p.Controls.AddRange(cs);
+            return p;
+        }
+
+        /// <summary>設定のまとまりの見出し（SatelliteTracker 専用の項目だと分かるようにする）。</summary>
+        private static Label Section(string text)
+        {
+            return new Label { Text = text, AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(3, 10, 3, 0) };
+        }
+
+        private static FlowLayoutPanel IndentRow(params Control[] cs)
+        {
+            var p = Row(cs);
+            p.Margin = new Padding(16, 2, 0, 2);
             return p;
         }
 

@@ -129,6 +129,18 @@ namespace SynScanControl
             info.Controls.Add(labelWarn);
             info.SetFlowBreak(labelProviders, true);
             Controls.Add(picture);
+            var stretch = DisplayStretch.For(role);
+            if (stretch != null)
+            {
+                // ガイドだけ: 右側にヒストグラムストレッチ（表示だけ。検出・録画は生のデータ）
+                var side = new Panel { Dock = DockStyle.Right, Width = 340, Padding = new Padding(6, 4, 6, 4) };
+                var cap = new Label { Text = "ヒストグラムストレッチ（表示のみ）", Dock = DockStyle.Top, Height = 20 };
+                var hsc = new HistogramStretchControl(stretch) { Dock = DockStyle.Top };
+                hsc.UserChanged += () => session.SaveStretch();
+                side.Controls.Add(hsc);
+                side.Controls.Add(cap);
+                Controls.Add(side);
+            }
             Controls.Add(labelStats);
             Controls.Add(info);
             Controls.Add(top);
@@ -816,7 +828,7 @@ namespace SynScanControl
                 try { hasDet = cam.GetDetection(out det, f.frameNo - 1, 0); }
                 catch (Exception) { det = new GcDetection(); }
 
-                var bmp = ToBitmap(buf, f);
+                var bmp = ToBitmap(buf, f, DisplayStretch.For(role));
                 try
                 {
                     BeginInvoke((Action)(() =>
@@ -851,16 +863,17 @@ namespace SynScanControl
         }
 
         /// <summary>8bit 1 チャンネル（RAW はデベイヤーせず濃淡で表示）を Bitmap にする。</summary>
-        private static Bitmap ToBitmap(byte[] buf, GcFrameInfo f)
+        private static Bitmap ToBitmap(byte[] buf, GcFrameInfo f, DisplayStretch stretch)
         {
             var bmp = new Bitmap(f.width, f.height, PixelFormat.Format8bppIndexed);
             bmp.Palette = GrayPalette;
+            var gray = new byte[f.width * f.height];
+            FrameConvert.ToGray8(buf, f, gray, stretch);
             var data = bmp.LockBits(new Rectangle(0, 0, f.width, f.height), ImageLockMode.WriteOnly, PixelFormat.Format8bppIndexed);
             try
             {
-                int rowBytes = f.width * Math.Max(1, f.channels) * Math.Max(1, f.bpp / 8);
                 for (int y = 0; y < f.height; y++)
-                    Marshal.Copy(buf, y * rowBytes, data.Scan0 + y * data.Stride, f.width);
+                    Marshal.Copy(gray, y * f.width, data.Scan0 + y * data.Stride, f.width);
             }
             finally { bmp.UnlockBits(data); }
             return bmp;

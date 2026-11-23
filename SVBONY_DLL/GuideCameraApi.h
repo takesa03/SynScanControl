@@ -56,7 +56,8 @@ enum GcControl {
 	GC_CTL_FLIP = 9,        // SVBONY: 0 なし 1 左右 2 上下 3 両方
 	GC_CTL_PLAY_SPEED = 10, // SER 再生: 再生速度（1 = 記録時の速さ）
 	GC_CTL_PLAY_POSITION = 11, // SER 再生: 次に出すフレームの番号（0 から）
-	GC_CTL_COUNT = 12
+	GC_CTL_BIT_DEPTH = 12,  // 出力のビット深度（8 / 16）。取得中に変えると停止・再開を挟む
+	GC_CTL_COUNT = 13
 };
 
 #pragma pack(push, 8)
@@ -85,7 +86,7 @@ typedef struct GcCameraCaps {
 	int isColor;
 	int bayer;             // GC_BAYER_*
 	int maxBin;
-	int bitDepth;          // 出力のビット深度（現状 8 固定）
+	int bitDepth;          // 出力できる最大のビット深度（8 または 16）
 	int widthAlign;        // ROI 幅の倍数
 	int heightAlign;       // ROI 高さの倍数
 	double pixelSizeUm;
@@ -104,7 +105,7 @@ typedef struct GcControlCaps {
 typedef struct GcFrameInfo {
 	int width;
 	int height;
-	int bpp;               // 1 画素のビット数（8）
+	int bpp;               // 1 画素のビット数（8 または 16。16 はリトルエンディアン）
 	int channels;          // 1（RAW / モノクロ）
 	int bayer;             // GC_BAYER_*（ROI の開始位置を含めた配列）
 	int bytes;             // 画像のバイト数 = width * height * channels * bpp/8

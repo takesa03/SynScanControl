@@ -71,6 +71,18 @@ namespace SynScanControl
         /// </summary>
         public static void SetEnabled(Control c, bool enabled)
         {
+            // チェックボックス・ラジオボタンも無効にすると暗い背景で読めない色になるので、
+            // 有効のままクリックだけ止めて文字を灰色にする
+            var cbx = c as CheckBox;
+            var rb = c as RadioButton;
+            if (cbx != null || rb != null)
+            {
+                if (!c.Enabled) c.Enabled = true;
+                if (cbx != null) cbx.AutoCheck = enabled; else rb.AutoCheck = enabled;
+                c.TabStop = enabled;
+                c.ForeColor = enabled ? Fore : Disabled;
+                return;
+            }
             var nu = c as NumericUpDown;
             if (nu == null) { if (c.Enabled != enabled) c.Enabled = enabled; return; }
             if (!nu.Enabled) nu.Enabled = true;
@@ -130,6 +142,7 @@ namespace SynScanControl
                         cb.DrawMode = DrawMode.OwnerDrawFixed;
                         cb.DrawItem += DrawComboItem;
                     }
+                    DarkArrowPainter.Attach(cb, true);
                 }
                 var tb = c as TextBox;
                 if (tb != null) tb.BorderStyle = BorderStyle.FixedSingle;
@@ -140,6 +153,8 @@ namespace SynScanControl
                     // 読み取り専用（SetEnabled で無効扱い）のときはホイールで値を変えない
                     nu.MouseWheel += (s, e) => { var he = e as HandledMouseEventArgs; if (he != null && nu.ReadOnly) he.Handled = true; };
                     if (!nu.Enabled) SetEnabled(nu, false);
+                    foreach (Control ch in nu.Controls)
+                        if (ch.GetType().Name == "UpDownButtons") DarkArrowPainter.Attach(ch, false);
                 }
                 var lb = c as ListBox;
                 if (lb != null) lb.BorderStyle = BorderStyle.FixedSingle;

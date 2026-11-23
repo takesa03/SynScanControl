@@ -22,6 +22,8 @@ SVBONY カメラ、SynScan 望遠鏡（ASCOM）、SatelliteTracker を操作す�
   ```powershell
   & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" SynScanControl.sln /p:Configuration=Debug /p:Platform=x64 /m
   ```
+- バージョン: `Major.Minor.Build.Revision`（WintecTK2_Converter と同じ方式）。Major.Minor.Build は `SynScanControl/SynScanControl.csproj` の `VersionMajorMinorBuild` を手で上げる。Revision はビルドのたびに自動で増え（MSBuild の `IncrementRevision`）、`SynScanControl/revision.txt` に保存されるのでコミットに含める。ビルド時に `obj\...\VersionInfo.g.cs` が作られるので、`AssemblyInfo.cs` にはバージョンを書かない。ウィンドウのタイトルに `v1.0.0.2` のように表示（`AppInfo.VersionText`）。機能を足したら Minor、修正だけなら Build を上げるか、ユーザーに確認する。リリースは Git のタグ（`v1.0.0` など）。
+- アイコン: `SynScanControl/AppIcon.ico`。`tools/make_icon.py`（Python + Pillow）で作る。WintecTK2_Converter のデザイン（角丸の背景・線のモニター・後ろにずらした枠・星）をもとに白系統にし、画面に ISS（長いトラス・太陽電池パネル 4 組・中央のモジュール）を置いた。色を変えるときはスクリプトの色の定数を直して `python tools/make_icon.py --preview`（見本 `tools/icon_preview.png`）。exe（`ApplicationIcon`）と 3 つのウィンドウ（`AppInfo.Icon` / `AppInfo.WpfIcon`）に設定。
 - ドキュメントは `docs/` に置く。
 - 試験でウィンドウを取り込むときは、ユーザーのウィンドウではなく試験用に作ったウィンドウを使う。映像源の設定（`%APPDATA%\SynScanControl\video_sources.txt`）を試験で書き換えたら元に戻す。
 - 新しいガイドカメラ機能は `gc_*` API（`GuideCameraApi.h` と `SynScanControl/GuideCameraDll.cs` を揃える）に追加する。既存の `open()`/`take()` は移行期間だけ残す。

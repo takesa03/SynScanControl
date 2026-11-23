@@ -27,6 +27,8 @@ namespace SynScanControl
             int memChangeSizeIndex = Properties.Settings.Default.ChangeSizeIndex;
 
             InitializeComponent();
+            Text = "SynScanControl  " + AppInfo.VersionText;
+            if (AppInfo.Icon != null) Icon = AppInfo.Icon;
             Ascom_util.Setup_delegate(this);
             SatelliteTracker_util.Setup_delegate(this);
 

@@ -23,6 +23,7 @@ namespace SynScanControl
         Flip = 9,
         PlaySpeed = 10,     // SER 再生: 再生速度（1 = 記録時の速さ）
         PlayPosition = 11,  // SER 再生: 次に出すフレームの番号
+        BitDepth = 12,      // 出力のビット深度（8 / 16）
     }
 
     public enum GcBayer

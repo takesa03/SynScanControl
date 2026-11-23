@@ -31,6 +31,10 @@ namespace SynScanControl
         public bool HasAim;
         public double AimX, AimY;
         public double? ExposureUs, Gain, UsbTraffic, PlaySpeed;
+        /// <summary>出力のビット深度（8 / 16）。未設定ならガイドカメラは対応していれば 16。</summary>
+        public int? BitDepth;
+        /// <summary>表示のストレッチ "黒,白,中間"（ガイドだけ）。</summary>
+        public string Stretch;
         /// <summary>ISS の検出（Phase 3）。DetectParams は "minArea=3;sigma=6" の形（GcDetectParams のフィールド名）。</summary>
         public bool DetectOn;
         public string DetectParams;
@@ -167,6 +171,8 @@ namespace SynScanControl
                 case "gain": Gain = D(v); break;
                 case "usb": UsbTraffic = D(v); break;
                 case "play_speed": PlaySpeed = D(v); break;
+                case "bits": BitDepth = I(v); break;
+                case "stretch": Stretch = v; break;
                 case "detect_on": DetectOn = I(v) != 0; break;
                 case "detect_params": DetectParams = v; break;
             }
@@ -189,6 +195,8 @@ namespace SynScanControl
                 if (s.Gain.HasValue) sb.AppendLine(string.Format(Inv, "gain={0}", s.Gain.Value));
                 if (s.UsbTraffic.HasValue) sb.AppendLine(string.Format(Inv, "usb={0}", s.UsbTraffic.Value));
                 if (s.PlaySpeed.HasValue) sb.AppendLine(string.Format(Inv, "play_speed={0}", s.PlaySpeed.Value));
+                if (s.BitDepth.HasValue) sb.AppendLine(string.Format(Inv, "bits={0}", s.BitDepth.Value));
+                if (!string.IsNullOrEmpty(s.Stretch)) sb.AppendLine("stretch=" + s.Stretch);
                 if (s.DetectOn) sb.AppendLine("detect_on=1");
                 if (!string.IsNullOrEmpty(s.DetectParams)) sb.AppendLine("detect_params=" + s.DetectParams);
                 sb.AppendLine();

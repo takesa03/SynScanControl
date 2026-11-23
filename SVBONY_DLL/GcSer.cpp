@@ -304,17 +304,18 @@ public:
 
 // ------------------------------------------------------------------ 録画
 
-bool SerWriter::Open(const std::wstring& path, int width, int height, int bayer, std::string& error) {
+bool SerWriter::Open(const std::wstring& path, int width, int height, int bayer, int bpp, std::string& error) {
 	Close();
 	file_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
 		FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file_ == INVALID_HANDLE_VALUE) { error = "録画ファイルを作れません（" + Win32Message(GetLastError()) + "）"; return false; }
 	width_ = width; height_ = height;
+	bytesPerPixel_ = bpp > 8 ? 2 : 1;
 	times_.clear();
 	SerHeader h = {};
 	memcpy(h.fileId, "LUCAM-RECORDER", 14);
 	h.colorId = SerColorFromBayer(bayer);
-	h.width = width; h.height = height; h.pixelDepth = 8;
+	h.width = width; h.height = height; h.pixelDepth = bytesPerPixel_ == 2 ? 16 : 8; // 16bit はリトルエンディアン（SharpCap と同じく littleEndian は 0 のまま）
 	strncpy_s(h.instrument, "SynScanControl", _TRUNCATE);
 	if (!WriteAll(file_, &h, sizeof(h))) {
 		error = "録画ファイルに書けません（" + Win32Message(GetLastError()) + "）";
@@ -326,7 +327,7 @@ bool SerWriter::Open(const std::wstring& path, int width, int height, int bayer,
 
 bool SerWriter::WriteFrame(const uint8_t* data, size_t bytes, long long utcFileTime, std::string& error) {
 	if (file_ == INVALID_HANDLE_VALUE) { error = "録画ファイルが開いていません"; return false; }
-	if (bytes != (size_t)width_ * height_) { error = "フレームの大きさが違います"; return false; }
+	if (bytes != (size_t)width_ * height_ * bytesPerPixel_) { error = "フレームの大きさが違います"; return false; }
 	if (!WriteAll(file_, data, bytes)) { error = "書き込みに失敗しました（" + Win32Message(GetLastError()) + "）"; return false; }
 	times_.push_back(utcFileTime + kTicksTo1601);
 	return true;

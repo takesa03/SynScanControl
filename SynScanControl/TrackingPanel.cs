@@ -113,6 +113,7 @@ namespace SynScanControl
         private Border banner;
         private TextBlock bannerText;
         private Ellipse dotOut, dotGuide, dotMain, dotSt;
+        private UIElement itemSt;
         private TextBlock textOut, textGuide, textMain, textSt;
         private Button buttonAuto;
         private TextBlock textMode, textReason, textCmd;
@@ -146,7 +147,8 @@ namespace SynScanControl
             this.openSetup = openSetup;
             this.openOther = openOther;
 
-            Title = "ISS 追尾パネル";
+            Title = "ISS 追尾パネル  " + AppInfo.VersionText;
+            Icon = AppInfo.WpfIcon;
             Background = BackBr;
             Foreground = ForeBr;
             FontFamily = new FontFamily("Yu Gothic UI");
@@ -289,7 +291,9 @@ namespace SynScanControl
             strip.Children.Add(StatusItem("出力", out dotOut, out textOut));
             strip.Children.Add(StatusItem("ガイド", out dotGuide, out textGuide));
             strip.Children.Add(StatusItem("メイン", out dotMain, out textMain));
-            strip.Children.Add(StatusItem("SatelliteTracker", out dotSt, out textSt));
+            itemSt = StatusItem("SatelliteTracker", out dotSt, out textSt);
+            itemSt.Visibility = Visibility.Collapsed; // 出力が SatelliteTracker ボタンのときだけ表示する
+            strip.Children.Add(itemSt);
             Add(root, new Border { Child = strip, Background = FieldBr, Padding = new Thickness(6, 4, 6, 4), CornerRadius = new CornerRadius(3) }, 1);
 
             // 2. 自動センタリング
@@ -655,8 +659,10 @@ namespace SynScanControl
             else SetDot(dotOut, textOut, BadBr, "未接続");
             SetVideoDot(dotGuide, textGuide, guide);
             SetVideoDot(dotMain, textMain, main);
-            if (s != null && s.Output == MountOutput.Buttons) SetDot(dotSt, textSt, conn ? OkBr : BadBr, conn ? "ボタン操作" : "未接続");
-            else SetDot(dotSt, textSt, UnusedBr, "使わない");
+            bool useSt = s != null && s.Output == MountOutput.Buttons;
+            var stVis = useSt ? Visibility.Visible : Visibility.Collapsed;
+            if (itemSt.Visibility != stVis) itemSt.Visibility = stVis;
+            if (useSt) SetDot(dotSt, textSt, conn ? OkBr : BadBr, conn ? "ボタン操作" : "未接続");
 
             // 自動センタリング
             bool cal = s != null && s.Controller.Calibrating;
@@ -884,9 +890,7 @@ namespace SynScanControl
 
                     // 8bit 1 チャンネルに詰める（映像画面と同じく、RAW はデベイヤーせず濃淡で表示）
                     if (back == null || back.Length < n) back = new byte[n];
-                    int rowBytes = w * Math.Max(1, f.channels) * Math.Max(1, f.bpp / 8);
-                    if (rowBytes == w) Buffer.BlockCopy(buf, 0, back, 0, n);
-                    else for (int y = 0; y < h; y++) Buffer.BlockCopy(buf, y * rowBytes, back, y * w, w);
+                    FrameConvert.ToGray8(buf, f, back, DisplayStretch.For(Role));
 
                     bool post;
                     lock (sync)

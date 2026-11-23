@@ -114,6 +114,7 @@
       <DependentUpon>FormMain.cs</DependentUpon>
     </Compile>
     <Compile Include="Program.cs" />
+    <Compile Include="AppInfo.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="SatelliteTracker_util.cs" />
     <Compile Include="SvbonyDll.cs" />
@@ -122,6 +123,12 @@
     <Compile Include="MountCorrector.cs" />
     <Compile Include="SatelliteTrackerButtons.cs" />
     <Compile Include="GuideController.cs" />
+    <Compile Include="DarkArrowPainter.cs" />
+    <Compile Include="FrameConvert.cs" />
+    <Compile Include="DisplayStretch.cs" />
+    <Compile Include="HistogramStretchControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="DarkTheme.cs" />
     <Compile Include="VideoSession.cs" />
     <Compile Include="AutoCenterSession.cs" />
@@ -162,6 +169,34 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
+    <!-- アイコン（tools/make_icon.py で作る。exe と各ウィンドウに使う） -->
+    <None Include="AppIcon.ico" />
   </ItemGroup>
+  <PropertyGroup>
+    <ApplicationIcon>AppIcon.ico</ApplicationIcon>
+    <!-- バージョン: Major.Minor.Build はここを手で上げる。Revision（4 桁目）はビルドのたびに 1 つ増えて revision.txt に保存される（コミットに含める）。
+         機能を足したら Minor、修正だけなら Build を上げる。ウィンドウのタイトルに v1.0.0.1 のように表示（AppInfo.VersionText） -->
+    <VersionMajorMinorBuild>1.0.0</VersionMajorMinorBuild>
+    <RevisionFile>$(MSBuildProjectDirectory)\revision.txt</RevisionFile>
+  </PropertyGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Target Name="IncrementRevision" BeforeTargets="CoreCompile">
+    <ReadLinesFromFile File="$(RevisionFile)" Condition="Exists('$(RevisionFile)')">
+      <Output TaskParameter="Lines" ItemName="RevisionLines" />
+    </ReadLinesFromFile>
+    <PropertyGroup>
+      <CurrentRevision Condition="'@(RevisionLines)' != ''">@(RevisionLines)</CurrentRevision>
+      <CurrentRevision Condition="'$(CurrentRevision)' == ''">0</CurrentRevision>
+      <NewRevision>$([MSBuild]::Add($(CurrentRevision), 1))</NewRevision>
+      <VersionFileText>using System.Reflection%3B
+[assembly: AssemblyVersion("$(VersionMajorMinorBuild).$(NewRevision)")]
+[assembly: AssemblyFileVersion("$(VersionMajorMinorBuild).$(NewRevision)")]
+[assembly: AssemblyInformationalVersion("$(VersionMajorMinorBuild).$(NewRevision)")]</VersionFileText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(RevisionFile)" Lines="$(NewRevision)" Overwrite="true" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)VersionInfo.g.cs" Lines="$(VersionFileText)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)VersionInfo.g.cs" />
+    </ItemGroup>
+  </Target>
 </Project>

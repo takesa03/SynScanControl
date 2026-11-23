@@ -105,10 +105,9 @@ public:
 		uint32_t color = api_.IsControlAvailable(h_, Q_CAM_COLOR);
 		bayer_ = (color >= 1 && color <= 4) ? QhyBayerToGc(color) : GC_BAYER_NONE;
 		if (bayer_ != GC_BAYER_NONE) api_.SetDebayerOnOff(h_, false); // RAW のまま受け取る
-		// 8bit 出力（ガイドは 8bit で十分。転送量も半分）
-		if (api_.IsControlAvailable(h_, Q_CONTROL_TRANSFERBIT) == QHY_SUCCESS)
-			api_.SetParam(h_, Q_CONTROL_TRANSFERBIT, 8);
-		api_.SetBitsMode(h_, 8);
+		// 開いた直後は 8bit 出力。16bit は GC_CTL_BIT_DEPTH で切り替える（停止中に呼ばれる）
+		can16_ = api_.IsControlAvailable(h_, Q_CONTROL_TRANSFERBIT) == QHY_SUCCESS;
+		ApplyBits(8);
 		maxBin_ = 1;
 		if (api_.IsControlAvailable(h_, Q_CAM_BIN2X2MODE) == QHY_SUCCESS) maxBin_ = 2;
 		if (api_.IsControlAvailable(h_, Q_CAM_BIN3X3MODE) == QHY_SUCCESS) maxBin_ = 3;
@@ -133,15 +132,35 @@ public:
 		c.isColor = bayer_ != GC_BAYER_NONE;
 		c.bayer = bayer_;
 		c.maxBin = maxBin_;
-		c.bitDepth = 8;
+		c.bitDepth = can16_ ? 16 : 8;
 		c.widthAlign = 4;
 		c.heightAlign = 2;
 		c.pixelSizeUm = pixelUm_;
 		strncpy_s(c.model, model_.c_str(), _TRUNCATE);
 	}
 
+	int ApplyBits(int bits) {
+		if (bits != 8 && bits != 16) return GC_ERR_ARG;
+		if (bits == 16 && !can16_) return GC_ERR_UNSUPPORTED;
+		if (can16_) api_.SetParam(h_, Q_CONTROL_TRANSFERBIT, bits);
+		if (api_.SetBitsMode(h_, (uint32_t)bits) != QHY_SUCCESS && bits == 16) {
+			SetError("SetQHYCCDBitsMode(16) に失敗");
+			api_.SetParam(h_, Q_CONTROL_TRANSFERBIT, 8);
+			api_.SetBitsMode(h_, 8);
+			bits_ = 8;
+			return GC_ERR_SDK;
+		}
+		bits_ = bits;
+		return GC_OK;
+	}
+
 	int GetControlCaps(int control, GcControlCaps& c) override {
 		memset(&c, 0, sizeof(c));
+		if (control == GC_CTL_BIT_DEPTH) {
+			c.supported = 1; c.writable = can16_ ? 1 : 0;
+			c.minValue = 8; c.maxValue = can16_ ? 16 : 8; c.step = 8; c.value = bits_;
+			return GC_OK;
+		}
 		int id = QhyControlId(control);
 		if (id < 0 || api_.IsControlAvailable(h_, id) != QHY_SUCCESS) return GC_ERR_UNSUPPORTED;
 		double mn = 0, mx = 0, st = 0;
@@ -156,6 +175,7 @@ public:
 	}
 
 	int SetControl(int control, double value) override {
+		if (control == GC_CTL_BIT_DEPTH) return ApplyBits((int)(value + 0.5));
 		int id = QhyControlId(control);
 		if (id < 0 || api_.IsControlAvailable(h_, id) != QHY_SUCCESS) return GC_ERR_UNSUPPORTED;
 		if (api_.SetParam(h_, id, value) != QHY_SUCCESS) {
@@ -166,6 +186,7 @@ public:
 	}
 
 	int GetControl(int control, double& value) override {
+		if (control == GC_CTL_BIT_DEPTH) { value = bits_; return GC_OK; }
 		int id = QhyControlId(control);
 		if (id < 0 || api_.IsControlAvailable(h_, id) != QHY_SUCCESS) return GC_ERR_UNSUPPORTED;
 		value = api_.GetParam(h_, id);
@@ -224,9 +245,9 @@ public:
 			if (r == QHY_SUCCESS && w > 0 && h > 0) {
 				info.width = (int)w;
 				info.height = (int)h;
-				info.bpp = (int)bpp;
+				info.bpp = bpp > 8 ? 16 : 8; // 12bit などと報告されても、データは 2 バイト単位
 				info.channels = (int)(ch == 0 ? 1 : ch);
-				info.bytes = (int)((size_t)w * h * info.channels * ((bpp + 7) / 8));
+				info.bytes = (int)((size_t)w * h * info.channels * (info.bpp / 8));
 				info.bayer = ShiftBayer(bayer_, roi_.x, roi_.y);
 				return 1;
 			}
@@ -246,6 +267,8 @@ private:
 	Roi roi_;
 	size_t memLength_ = 0;
 	bool live_ = false;
+	bool can16_ = false;
+	int bits_ = 8;
 };
 
 class QhyProvider : public ICameraProvider {

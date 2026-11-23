@@ -52,10 +52,24 @@ namespace SynScanControl
 
             // U3: 映像・自動センタリング・パネルのボタンは外した（ISS 追尾パネルがアプリの本体。この画面はパネルの「その他…」で開く）
             DarkTheme.Apply(this);
+
+            // U5（docs/UI_REDESIGN.md §13）: 危ないボタンを止める
+            //   Start / Test … SVBONY カメラを開く（SharpCap が使っているカメラを開くおそれ）
+            //   ASCOM Test … Tracking の切り替えと SlewToCoordinatesAsync を送る（MoveAxis 以外の動作指令）
+            var tip = new ToolTip();
+            foreach (var b in new[] { buttonStart, buttonTest, buttonAscomTest })
+            {
+                b.Enabled = false;
+                tip.SetToolTip(b, "U5 で無効にしました（docs/UI_REDESIGN.md §13）");
+            }
         }
+
+        /// <summary>U5: Start / Test / ASCOM Test を止める。ボタンを無効にしたうえで、処理の入口でも止める。</summary>
+        private static readonly bool LegacyActionsDisabled = true;
 
         private void buttonTest_Click(object sender, EventArgs e)
         {
+            if (LegacyActionsDisabled) return; // U5: SVBONY カメラを開くため止める
             //int ret = fnSVBONYDLL();
             int ret = SvbonyDll.test();
             MessageBox.Show($"Return Code {ret.ToString()}");
@@ -65,6 +79,7 @@ namespace SynScanControl
 
         private void buttonStart_Click(object sender, EventArgs e)
         {
+            if (LegacyActionsDisabled) return; // U5: SVBONY カメラを開くため止める
             //Detectorの反映
             //SvbonyDll.setDetector(0);
             comboBoxDetector_SelectedIndexChanged(buttonStart, new EventArgs());
@@ -140,7 +155,7 @@ namespace SynScanControl
             timer1.Stop();
             int ret = SvbonyDll.close();
 
-            buttonStart.Enabled = true;
+            buttonStart.Enabled = !LegacyActionsDisabled;
             buttonStop.Enabled=false;
             buttonChangeSize.Enabled = false;
 
@@ -268,6 +283,7 @@ namespace SynScanControl
 
         private void buttonAscomTest_Click(object sender, EventArgs e)
         {
+            if (LegacyActionsDisabled) return; // U5: Tracking の切り替えと Slew を送るため止める
             Ascom_util.DriverAccessExamples();
         }
 

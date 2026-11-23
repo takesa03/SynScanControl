@@ -60,7 +60,7 @@ PreviSat ──(CSV エフェメリス: 0.1 秒刻みの RA/Dec)──▶ Satell
 | ASCOM ドライバ | 「SynScan App Driver」（旧 SynScanMobile Telescope）は同じプロトコルで SynScan Pro と通信する。複数の ASCOM クライアントが同時接続可能 | ヘルプ、公式文書 |
 | アライメント | 同梱の SharpCap スクリプトが、プレートソルブ → ASCOM `SyncToCoordinates` で多点のシンクサンプルを自動取得し、全天のポインティングモデルを改善する | `SharpCap scripts/`、`Multi-star alignment.html` |
 
-**MoveAxis について:** ITelescopeV3 の `MoveAxis(axis, rate)` は rate の単位が deg/s です。したがって `MoveAxis,0,0.01` のように、**任意の角速度で連続的に指令できる**と考えられます。SatelliteTracker のボタン操作（10 段階の速度で押している間だけ）よりも、細かい制御ができます。ただし、衛星追尾の実行中に別クライアントから `MoveAxis` を送ったときに、オフセットとして重畳されるのか、追尾が中断されるのかは未確認です（後述の検証項目 V-1）。
+**MoveAxis について:** ITelescopeV3 の `MoveAxis(axis, rate)` は rate の単位が deg/s です。したがって `MoveAxis,0,0.01` のように、**任意の角速度で連続的に指令できる**と考えられます。SatelliteTracker のボタン操作（10 段階の速度で押している間だけ）よりも、細かい制御ができます。衛星追尾の実行中に別クライアントから `MoveAxis` を送ると、オフセットとして重畳されることを実機で確認しました（2026-11-23、V-1。§6.1）。
 
 ---
 
@@ -170,6 +170,20 @@ STK 形式の 4 列 CSV（`Time (UTCG)`, `Range (km)`, `Right Ascen (deg)`, `Dec
 | V-5 | 指令から架台が反応するまでの遅延（USB/Wi-Fi 接続の違い） | 指令時刻とガイド映像の動き始めを比較 |
 | V-6 | 時刻同期の精度（PC の NTP 同期状態、架台時計の同期後のずれ） | `SWMountClockGet` と PC 時刻の比較 |
 | V-7 | Satellite Tracker のソースパッケージ（Sky-Watcher 配布）の入手と、衛星追尾コマンドの仕様確認 | Sky-Watcher の SynScan App ダウンロードページ |
+
+### 6.1 結果（2026-11-23、USB 接続、SynScan Pro 2.6.11、詳細は TEST_V1_MOVEAXIS.md §4）
+
+| ID | 結果 |
+|---|---|
+| V-1 | **重畳する（案 C 成立）。** 追尾中に別クライアントから送った `MoveAxis` はパルス中だけ追尾に上乗せされ、追尾は止まらない。`MoveAxis,<axis>,0` を送っても追尾は変わらない |
+| V-2 | rate の単位は **deg/s**、指令と実測の比は 1.00（0.01〜1.0 deg/s）。0.001 deg/s でも動く。1 deg/s でも動き出し・停止はサンプル 1 つ（200 ms）以内で惰走なし。1 deg/s 超は未試験 |
+| V-3 | SatelliteTracker は **TCP で 11881 番**（SynScan App プロトコルの TCP/UDP 共通ポート）に接続する。11882 は別の「SynScan Communication Protocol」。ボタンは押下時に rate、離した時に rate 0 を 1 回ずつ送る（繰り返しなし）。速度段階 0〜9 は恒星時の 0.5、1、8、16、32、64、128、400、600、800 倍（段階 9 = 3.34 deg/s）。追尾中のボタン操作も追尾に重畳する |
+| V-4 | **オフセットは位置として保持・累積する。** 24 分角のパルスはそのまま残り、SatelliteTracker が元の軌道へ引き戻すことはない |
+| V-5 | 指令から動き出しまで約 10〜40 ms（`AzimuthAltitudeGet` で読んだ値、USB）。停止側も同程度。Wi-Fi は未測定 |
+| V-6 | 予備：NTP 同期後、架台時計 − PC UTC = +43 ms。PC 時刻そのものの確かさは未確認 |
+| V-7 | 未実施 |
+
+その他：試験走行を開始すると、SynScan Pro は架台をパスの始点へ自動で導入する。追尾中も `TrackTrailPointsStatusGet` は 0 を返した（状態の意味は未確認）。
 
 ---
 

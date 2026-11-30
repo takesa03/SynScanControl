@@ -277,6 +277,13 @@ namespace SynScanControl
         [Category("見失い"), DisplayName("隠す長さ [s]")]
         public double HideSec { get; set; } = 2;
 
+        [Category("天頂付近"), DisplayName("追尾の遅れの最大 [deg]"),
+         Description("最接近の前後で、追尾（SatelliteTracker）が架台の速さの上限で追いつけず、軸 0 が遅れる量の最大。0 で無効。" +
+                     "遅れている間は軸 0 の補正も効かない（架台が上限で回っている）。過ぎると追いついて遅れが 0 に戻る。")]
+        public double ZenithLagDeg { get; set; } = 0;
+        [Category("天頂付近"), DisplayName("追いつけない時間の半分 [s]")]
+        public double ZenithSatSec { get; set; } = 6;
+
         public SimMountParams Clone() { return (SimMountParams)MemberwiseClone(); }
     }
 
@@ -356,6 +363,7 @@ namespace SynScanControl
             t = ElapsedSec;
             lock (sync) { th0 = theta[0]; th1 = theta[1]; }
             IssOffset(t, out e0, out e1);
+            e0 += ZenithLag(t);
         }
 
         private double Speed(double t)
@@ -379,6 +387,18 @@ namespace SynScanControl
             e1 = along * Math.Sin(d) + p.CrossOffsetDeg * Math.Cos(d);
         }
 
+        private bool Saturated(double t)
+        {
+            return p.ZenithLagDeg > 0 && Math.Abs(t - p.ClosestSec) < p.ZenithSatSec;
+        }
+
+        /// <summary>天頂付近の追尾の遅れ（軸 0、deg）。最接近で最大、前後 ZenithSatSec で 0（三角形）。</summary>
+        private double ZenithLag(double t)
+        {
+            if (!Saturated(t)) return 0;
+            return p.ZenithLagDeg * (1 - Math.Abs(t - p.ClosestSec) / p.ZenithSatSec);
+        }
+
         private void Loop()
         {
             double prev = ElapsedSec;
@@ -395,12 +415,14 @@ namespace SynScanControl
                         var r = pending.Dequeue().Value;
                         applied[0] = r[0]; applied[1] = r[1];
                     }
-                    theta[0] += applied[0] * p.RateScale * dt;
+                    // 天頂付近で追尾が上限に張り付いている間は、軸 0 の補正も効かない
+                    if (!Saturated(t)) theta[0] += applied[0] * p.RateScale * dt;
                     theta[1] += applied[1] * p.RateScale * dt;
                     th0 = theta[0]; th1 = theta[1];
                 }
                 double e0, e1;
                 IssOffset(t, out e0, out e1);
+                e0 += ZenithLag(t);
                 double c = Math.Cos(Altitude(t) * Math.PI / 180);
                 double s0 = (e0 - th0) * c, s1 = e1 - th1;
                 bool hidden = p.HideFromSec > 0 && t >= p.HideFromSec && t < p.HideFromSec + p.HideSec;

@@ -175,18 +175,32 @@ namespace SynScanControl
         public double FineExitSec { get; set; } = 0.5;
         [Category("3 モード切替"), DisplayName("見失い時の惰行 [s]"), Description("この時間は積分分の角速度だけで動かし続け、過ぎたら rate 0 で待つ。")]
         public double CoastSec { get; set; } = 0.5;
-        [Category("3 モード切替"), DisplayName("積分を捨てるまでの待ち [s]")] public double HoldResetSec { get; set; } = 5;
+        [Category("3 モード切替"), DisplayName("積分を捨てるまでの待ち [s]"),
+         Description("待機（rate 0）に入ってからこの時間で積分を捨てる。0 ですぐ捨てる（捕捉し直したときに古い積分で押さないように）。")]
+        public double HoldResetSec { get; set; } = 0;
         [Category("3 モード切替"), DisplayName("結果の有効期限 [ms]"), Description("これより古い検出結果は見失いとして扱う。")]
         public double StaleMs { get; set; } = 500;
-        [Category("3 モード切替"), DisplayName("積分の上限 [deg/s]")] public double IntegralMaxRate { get; set; } = 0.5;
+        [Category("3 モード切替"), DisplayName("積分の上限 [deg/s]"),
+         Description("積分は追尾ソフトの小さなずれを補う分。大きな動きは追尾ソフトに任せるので小さくする（大きいと見失ったときや天頂の後に行き過ぎる）。")]
+        public double IntegralMaxRate { get; set; } = 0.05;
+        [Category("3 モード切替"), DisplayName("追いつけないときは積分を止める"),
+         Description("指令を出しているのに誤差が 1 秒で増えている軸（架台が速さの上限で追いつけない）は、積分を進めない。")]
+        public bool FreezeIntegralWhenLagging { get; set; } = true;
+        [Category("4 高度補正"), DisplayName("この高度より上は方位の積分を止める [deg]"),
+         Description("天頂付近は方位軸が追いつけないので、方位（軸 0）の積分を進めない。90 で使わない。")]
+        public double HighAltDeg { get; set; } = 80;
+
+        /// <summary>設定の版。古い版の保存値は、既定値のままの項目だけ新しい既定値にする（FromText）。</summary>
+        [Browsable(false)] public int ParamsVersion { get; set; } = CurrentVersion;
+        public const int CurrentVersion = 2;
         [Category("3 モード切替"), DisplayName("手動後の再開待ち [s]")] public double ManualResumeSec { get; set; } = 1.0;
         [Category("3 モード切替"), DisplayName("通信途絶とみなす連続失敗数")] public int MaxCommFailures { get; set; } = 3;
 
         // 高度補正（FR-G4）
         [Category("4 高度補正"), DisplayName("経緯台（方位軸を高度で補正）")] public bool AltAzMount { get; set; } = true;
         [Category("4 高度補正"), DisplayName("高度の取得周期 [s]")] public double AltPollSec { get; set; } = 2;
-        [Category("4 高度補正"), DisplayName("cos(高度) の下限"), Description("天頂付近でゲインが際限なく上がらないようにする。")]
-        public double MinCosAlt { get; set; } = 0.2;
+        [Category("4 高度補正"), DisplayName("cos(高度) の下限"), Description("天頂付近でゲインが際限なく上がらないようにする（0.4 で最大 2.5 倍）。")]
+        public double MinCosAlt { get; set; } = 0.4;
 
         // キャリブレーション（FR-G2）
         [Category("5 キャリブレーション"), DisplayName("ガイド: 角速度 [deg/s]")] public double CalGuideRate { get; set; } = 0.05;
@@ -213,6 +227,7 @@ namespace SynScanControl
         {
             var p = new ControllerParams();
             if (string.IsNullOrEmpty(text)) return p;
+            p.ParamsVersion = 1; // 版の無い保存値は版 1（v1.1.0 まで）
             foreach (var kv in text.Split(','))
             {
                 int i = kv.IndexOf('=');
@@ -222,6 +237,15 @@ namespace SynScanControl
                 try { pi.SetValue(p, Convert.ChangeType(kv.Substring(i + 1).Trim(), pi.PropertyType, CultureInfo.InvariantCulture)); }
                 catch (FormatException) { }
             }
+            if (p.ParamsVersion < 2)
+            {
+                // 版 1 の既定値のままなら、版 2 の既定値にする（利用者が変えた値はそのまま）
+                if (p.FineEnterFrames == 5) p.FineEnterFrames = 2;
+                if (p.IntegralMaxRate == 0.5) p.IntegralMaxRate = 0.05;
+                if (p.HoldResetSec == 5) p.HoldResetSec = 0;
+                if (p.MinCosAlt == 0.2) p.MinCosAlt = 0.4;
+            }
+            p.ParamsVersion = CurrentVersion;
             return p;
         }
     }
@@ -611,8 +635,14 @@ namespace SynScanControl
 
             bool inDead = Math.Sqrt(ex * ex + ey * ey) < dead;
             if (inDead) { e0 = 0; e1 = 0; }
-            double n0 = Clamp(int0 + ki * e0 * dt, p.IntegralMaxRate);
-            double n1 = Clamp(int1 + ki * e1 * dt, p.IntegralMaxRate);
+            // 架台が追いつけていない軸（指令の向きに誤差が 1 秒で増えている）と、天頂付近の方位は積分を進めない。
+            // 進めると、追尾が追いついた後に溜まった積分で押し続けて行き過ぎる
+            bool lag0, lag1;
+            UpdateLagging(now, e0, e1, out lag0, out lag1);
+            if (!p.FreezeIntegralWhenLagging) lag0 = lag1 = false;
+            if (p.AltAzMount && !double.IsNaN(altDeg) && altDeg >= p.HighAltDeg) lag0 = true;
+            double n0 = lag0 ? int0 : Clamp(int0 + ki * e0 * dt, p.IntegralMaxRate);
+            double n1 = lag1 ? int1 : Clamp(int1 + ki * e1 * dt, p.IntegralMaxRate);
             double c0r = kp * e0 + n0, c1r = kp * e1 + n1;
             // 飽和しているときは積分を進めない（ワインドアップ防止）
             if (Math.Abs(c0r) <= maxRate || Math.Sign(e0) != Math.Sign(c0r)) int0 = n0;
@@ -628,7 +658,37 @@ namespace SynScanControl
                 status.AltDeg = altDeg; status.Col0Scale = col0;
                 status.Updates = ++updates;
             }
-            Send(m, c0r, c1r, now, isFine ? "fine" : approach ? "approach" : "acquire", g, mn, gex, gey, mex, mey, a0, a1, col0);
+            string tag = (isFine ? "fine" : approach ? "approach" : "acquire") + (lag0 ? "+lag0" : "") + (lag1 ? "+lag1" : "");
+            Send(m, c0r, c1r, now, tag, g, mn, gex, gey, mex, mey, a0, a1, col0);
+        }
+
+        // ---------------------------------------------------------------- 追いつけていない軸の判定
+
+        // 1 秒前の誤差（架台の角度、deg。「動かすべき量」なので、指令と同じ符号なら指令の向きに誤差が残っている）
+        private double lagSnapSec = double.NaN, lagSnap0, lagSnap1;
+        private bool lagging0, lagging1;
+        private const double LagWindowSec = 1.0;
+        private const double LagGrowDeg = 0.002;   // これ以上増えたら「追いつけていない」
+
+        /// <summary>
+        /// 1 秒ごとに、各軸の誤差が前回より増えていて、その向きに指令を出し続けているかを見る。
+        /// 指令しているのに誤差が増える = 架台が上限で回っていて、補正が効いていない。
+        /// </summary>
+        private void UpdateLagging(double now, double e0, double e1, out bool lag0, out bool lag1)
+        {
+            if (double.IsNaN(lagSnapSec) || now - lagSnapSec > 3 * LagWindowSec)
+            {
+                lagSnapSec = now; lagSnap0 = e0; lagSnap1 = e1; lagging0 = lagging1 = false;
+            }
+            else if (now - lagSnapSec >= LagWindowSec)
+            {
+                var m = mount;
+                double r0 = m != null ? m.LastRate(0) : 0, r1 = m != null ? m.LastRate(1) : 0;
+                lagging0 = Math.Abs(e0) > Math.Abs(lagSnap0) + LagGrowDeg && Math.Sign(e0) == Math.Sign(lagSnap0) && Math.Sign(r0) == Math.Sign(e0) && r0 != 0;
+                lagging1 = Math.Abs(e1) > Math.Abs(lagSnap1) + LagGrowDeg && Math.Sign(e1) == Math.Sign(lagSnap1) && Math.Sign(r1) == Math.Sign(e1) && r1 != 0;
+                lagSnapSec = now; lagSnap0 = e0; lagSnap1 = e1;
+            }
+            lag0 = lagging0; lag1 = lagging1;
         }
 
         // ---------------------------------------------------------------- ガイドの照準の自動合わせ

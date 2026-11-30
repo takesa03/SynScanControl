@@ -49,6 +49,11 @@ namespace SynScanControl
         private readonly CheckBox checkSelectRoi = ToggleButton("領域をドラッグで選ぶ", 140);
         private readonly CheckBox checkAim = ToggleButton("照準点をクリック", 115);
         private readonly Button buttonAimCenter = new Button { Text = "照準を中心に", Width = 90 };
+        private readonly CheckBox checkRoiCentered = new CheckBox { Text = "照準点を中心に保つ", Checked = true, AutoSize = true, Margin = new Padding(3, 5, 0, 0) };
+        private readonly ComboBox comboRoiPreset = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+        private readonly Button buttonPresetAdd = new Button { Text = "追加", Width = 44 };
+        private readonly Button buttonPresetDel = new Button { Text = "削除", Width = 44 };
+        private readonly Button buttonRoiAuto = new Button { Text = "画像の範囲を自動判定", Width = 150 };
 
         private readonly NumericUpDown numExposureMs = Num(0.01m, 10000, 20, 2);
         private readonly TrackBar trackExposure = new TrackBar { Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None, Width = 300, AutoSize = false, Height = 28 };
@@ -143,8 +148,17 @@ namespace SynScanControl
             checkDetect.CheckedChanged += (s, e) => OnDetectToggled();
             buttonDetectSettings.Click += (s, e) => EditDetectSettings();
             buttonDetectLog.Click += (s, e) => ToggleDetectLog();
-            buttonRoi.Click += (s, e) => ApplyRoi((int)numX.Value, (int)numY.Value, (int)numW.Value, (int)numH.Value, (int)numBin.Value);
+            buttonRoi.Click += (s, e) => ApplyRoiFromFields();
             buttonRoiFull.Click += (s, e) => ApplyRoi(0, 0, 0, 0, (int)numBin.Value);
+            checkRoiCentered.CheckedChanged += (s, e) => UpdateRoiFieldsEnabled();
+            comboRoiPreset.SelectedIndexChanged += (s, e) => OnRoiPresetPicked();
+            numBin.ValueChanged += (s, e) => { if (camera != null) FillRoiPresets(); }; // 既定のプリセットはビニング後の大きさ
+            buttonPresetAdd.Click += (s, e) => AddRoiPreset();
+            buttonRoiAuto.Click += (s, e) => AutoDetectImageArea();
+            buttonPresetDel.Click += (s, e) => DeleteRoiPreset();
+            // 中央基準のときは、幅・高さで Enter を押せばすぐ適用する
+            numW.KeyDown += OnRoiSizeKeyDown;
+            numH.KeyDown += OnRoiSizeKeyDown;
             checkSelectRoi.CheckedChanged += (s, e) => OnSelectRoiToggled();
             checkAim.CheckedChanged += (s, e) => { if (checkAim.Checked) checkSelectRoi.Checked = false; picture.Cursor = checkAim.Checked ? Cursors.Cross : Cursors.Default; };
             buttonAimCenter.Click += (s, e) => SetAimToCenter();
@@ -452,8 +466,10 @@ namespace SynScanControl
             buttonDetectSettings.Enabled = open;
             buttonDetectLog.Enabled = open;
             buttonDetectLog.Text = session.DetectLogPath != null ? "ログ停止" : "検出ログ…";
-            foreach (Control c in new Control[] { numX, numY, numW, numH, numBin, buttonRoi, buttonRoiFull, numFpsLimit, checkSelectRoi, checkAim, buttonAimCenter })
+            foreach (Control c in new Control[] { numW, numH, numBin, buttonRoi, buttonRoiFull, numFpsLimit, checkSelectRoi, checkAim, buttonAimCenter,
+                checkRoiCentered, comboRoiPreset, buttonPresetAdd })
                 DarkTheme.SetEnabled(c, open); // 数値欄は無効の代わりに読み取り専用（ダークモードで読めるように）
+            UpdateRoiFieldsEnabled();
             // 映像源が対応していない制御項目は無効のままにする
             DarkTheme.SetEnabled(numExposureMs, open && session.Supports(GcControl.ExposureUs));
             DarkTheme.SetEnabled(numGain, open && session.Supports(GcControl.Gain));
@@ -472,6 +488,7 @@ namespace SynScanControl
                 var caps = camera.Caps;
                 numBin.Maximum = Math.Max(1, caps.maxBin);
                 LoadRoi();
+                FillRoiPresets();
                 numFpsLimit.Value = Clamp(numFpsLimit, (decimal)settings.FpsLimit);
                 LoadNumeric(GcControl.ExposureUs, numExposureMs, 0.001);
                 LoadNumeric(GcControl.Gain, numGain, 1);
@@ -515,6 +532,122 @@ namespace SynScanControl
             if (camera == null) return;
             Try(() => session.ApplyRoi(x, y, w, h, bin, save));
             picture.Invalidate();
+        }
+
+        /// <summary>「ROI 適用」: 中央基準なら幅と高さだけ使い、照準点（無ければ今の中心）を保つ。そうでなければ x, y もそのまま使う。</summary>
+        private void ApplyRoiFromFields()
+        {
+            if (camera == null) return;
+            if (checkRoiCentered.Checked)
+            {
+                Try(() => session.ApplyRoiCentered((int)numW.Value, (int)numH.Value, (int)numBin.Value));
+                picture.Invalidate();
+            }
+            else ApplyRoi((int)numX.Value, (int)numY.Value, (int)numW.Value, (int)numH.Value, (int)numBin.Value);
+        }
+
+        private void OnRoiSizeKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.Handled = e.SuppressKeyPress = true;
+            // NumericUpDown は Enter だけでは Value を確定しないので、先に確定させる
+            var n = (NumericUpDown)sender;
+            decimal v;
+            if (decimal.TryParse(n.Text, out v)) n.Value = Clamp(n, v);
+            ApplyRoiFromFields();
+        }
+
+        /// <summary>メイン: SharpCap のウィンドウの中から、カメラの画像が写っている範囲を探して ROI にする。</summary>
+        private void AutoDetectImageArea()
+        {
+            if (camera == null) return;
+            checkSelectRoi.Checked = false;
+            string msg = null;
+            bool ok = false;
+            var old = Cursor;
+            Cursor = Cursors.WaitCursor;
+            try { ok = session.AutoDetectImageArea(out msg); }
+            catch (Exception ex) { msg = ex.Message; }
+            finally { Cursor = old; }
+            if (ok) MessageBox.Show(this, msg, RoleName + "映像", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else labelWarn.Text = msg ?? "";
+            picture.Invalidate();
+        }
+
+        private void UpdateRoiFieldsEnabled()
+        {
+            bool open = camera != null;
+            DarkTheme.SetEnabled(numX, open && !checkRoiCentered.Checked);
+            DarkTheme.SetEnabled(numY, open && !checkRoiCentered.Checked);
+        }
+
+        // ---- ROI のプリセット: センサーの大きさから決まる既定（全画面、3/4、1/2、1/3、1/4）と、利用者が登録した大きさ
+
+        private sealed class RoiPreset
+        {
+            public string Text; public int W, H; public bool User;
+            public override string ToString() { return Text; }
+        }
+
+        private bool fillingPresets;
+
+        private void FillRoiPresets()
+        {
+            fillingPresets = true;
+            try
+            {
+                comboRoiPreset.Items.Clear();
+                comboRoiPreset.Items.Add(new RoiPreset { Text = "（選ぶ）" });
+                if (camera != null)
+                {
+                    var caps = camera.Caps;
+                    int bin = Math.Max(1, (int)numBin.Value);
+                    int fw = caps.maxWidth / bin, fh = caps.maxHeight / bin;
+                    comboRoiPreset.Items.Add(new RoiPreset { Text = string.Format("全画面 {0}x{1}", fw, fh), W = fw, H = fh });
+                    foreach (var f in new[] { new[] { 3, 4 }, new[] { 1, 2 }, new[] { 1, 3 }, new[] { 1, 4 } })
+                    {
+                        int w = fw * f[0] / f[1] / 8 * 8, h = fh * f[0] / f[1] / 2 * 2;
+                        comboRoiPreset.Items.Add(new RoiPreset { Text = string.Format("{0}/{1} {2}x{3}", f[0], f[1], w, h), W = w, H = h });
+                    }
+                    foreach (var z in settings.RoiPresets)
+                        comboRoiPreset.Items.Add(new RoiPreset { Text = string.Format("★ {0}x{1}", z.Width, z.Height), W = z.Width, H = z.Height, User = true });
+                }
+                comboRoiPreset.SelectedIndex = 0;
+            }
+            finally { fillingPresets = false; }
+            buttonPresetDel.Enabled = false;
+        }
+
+        private void OnRoiPresetPicked()
+        {
+            var p = comboRoiPreset.SelectedItem as RoiPreset;
+            buttonPresetDel.Enabled = p != null && p.User;
+            if (fillingPresets || camera == null || p == null || p.W <= 0) return;
+            updatingUi = true;
+            try { numW.Value = Clamp(numW, p.W); numH.Value = Clamp(numH, p.H); }
+            finally { updatingUi = false; }
+            // プリセットは常に中央基準（照準点を保つ）
+            Try(() => session.ApplyRoiCentered(p.W, p.H, (int)numBin.Value));
+            picture.Invalidate();
+        }
+
+        private void AddRoiPreset()
+        {
+            if (camera == null) return;
+            var z = new Size((int)numW.Value, (int)numH.Value);
+            if (z.Width <= 0 || z.Height <= 0 || settings.RoiPresets.Contains(z)) return;
+            settings.RoiPresets.Add(z);
+            session.Save();
+            FillRoiPresets();
+        }
+
+        private void DeleteRoiPreset()
+        {
+            var p = comboRoiPreset.SelectedItem as RoiPreset;
+            if (p == null || !p.User) return;
+            settings.RoiPresets.Remove(new Size(p.W, p.H));
+            session.Save();
+            FillRoiPresets();
         }
 
         /// <summary>ROI を決めたときと取り込み元の大きさが違えば知らせる（FR-M4）。</summary>
@@ -678,6 +811,8 @@ namespace SynScanControl
         /// <summary>補正の目標（全画面座標）。照準点があればそれ、メインで照準点が無ければ表示中の ROI の中心。</summary>
         private bool GetTarget(out double tx, out double ty) { return session.GetTarget(out tx, out ty); }
 
+        private readonly StableValue<GcDetStatus> statusHold = new StableValue<GcDetStatus>(0.5);
+
         /// <summary>検出結果の重ね表示（FR-V2）: 外接矩形、重心、目標からの誤差ベクトル、数値。</summary>
         private void DrawDetection(Graphics g, float scale, PointF off)
         {
@@ -706,13 +841,16 @@ namespace SynScanControl
                     g.DrawLine(pen, ax, ay, px, py);
                 err = string.Format("  誤差 ({0:+0.0;-0.0}, {1:+0.0;-0.0}) px", d.fullX - tx, d.fullY - ty);
             }
-            string text = status == GcDetStatus.None && !hasBlob
-                ? string.Format("ISS なし  {0}", GcDetection.FlagText(d.Flags))
-                : string.Format("ISS {0}  信頼度 {1:0.00}  ({2:0.0}, {3:0.0}){4}  面積 {5}  {6:0.00} ms  {7}",
-                    status == GcDetStatus.Ok ? "OK" : status == GcDetStatus.Low ? "低信頼" : "不採用",
-                    d.confidence, d.fullX, d.fullY, err, d.area, d.procMs, GcDetection.FlagText(d.Flags));
+            // 下の文字は 1 行で必要なことだけ。状態は 0.5 秒続いたときだけ切り替える（OK と見失いの往復でちらつかないように）
+            var shownStatus = statusHold.Update(status);
+            Color tc = shownStatus == GcDetStatus.Ok ? Color.Orange : shownStatus == GcDetStatus.Low ? Color.Khaki : Color.Silver;
+            string text = shownStatus == GcDetStatus.None
+                ? "見失い"
+                : string.Format("{0}  信頼度 {1:0.00}  面積 {2}{3}",
+                    shownStatus == GcDetStatus.Ok ? "検出" : shownStatus == GcDetStatus.Low ? "低信頼" : "不採用",
+                    d.confidence, d.area, status == GcDetStatus.None ? "" : err);
             using (var bg = new SolidBrush(Color.FromArgb(150, Color.Black)))
-            using (var br = new SolidBrush(c))
+            using (var br = new SolidBrush(tc))
             {
                 var size = g.MeasureString(text, Font);
                 float ty2 = off.Y + imageSize.Height * scale - size.Height - 4;
@@ -733,7 +871,8 @@ namespace SynScanControl
         private void EditDetectSettings()
         {
             if (camera == null) return;
-            using (var dlg = new DetectSettingsDialog(RoleName, session.DetectParams, session.DefaultDetectParams))
+            using (var dlg = new DetectSettingsDialog(RoleName, session.DetectParams, session.DefaultDetectParams,
+                session.IsStreaming ? session.SuggestDetectParams : (DetectSuggester)null))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 Try(() => session.SetDetectParams(dlg.Result));
@@ -949,6 +1088,7 @@ namespace SynScanControl
             bool window = role == VideoRole.Main || (open && camera.IsWindowSource);
             secExposure.Visible = !window;
             rowBin.Visible = !window;
+            buttonRoiAuto.Visible = window;
             rowSpeed.Visible = open && session.Supports(GcControl.PlaySpeed);
             rowBits.Visible = open && session.Supports(GcControl.BitDepth);
             if (!open) labelFpsNow.Text = "-";
@@ -974,6 +1114,15 @@ namespace SynScanControl
                 FlowDirection = FlowDirection.TopDown, WrapContents = false,
             };
 
+            // ストレッチ（ガイドだけ。表示だけで、検出・録画は生のデータ）。いちばんよく触るので先頭に置く
+            var stretch = DisplayStretch.For(role);
+            if (stretch != null)
+            {
+                var hsc = new HistogramStretchControl(stretch) { Width = W - 12 };
+                hsc.UserChanged += () => session.SaveStretch();
+                col.Controls.Add(Section("ヒストグラムストレッチ（表示のみ）", hsc, W, true));
+            }
+
             // 露出（対数スライダー + 数値）
             SyncExposureSlider();
             var exposure = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
@@ -993,12 +1142,19 @@ namespace SynScanControl
             rate.Controls.Add(rowSpeed);
             col.Controls.Add(Section("フレームレート", rate, W, true));
 
-            // ROI
+            // ROI（幅と高さを先に。既定は照準点を中心に保ったまま大きさだけ変える）
             var roi = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-            roi.Controls.Add(Row("x", numX));
-            roi.Controls.Add(Row("y", numY));
+            var presetRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            presetRow.Controls.Add(new Label { Text = "プリセット", Width = 96, Margin = new Padding(6, 7, 0, 0) });
+            presetRow.Controls.Add(comboRoiPreset);
+            presetRow.Controls.Add(buttonPresetAdd);
+            presetRow.Controls.Add(buttonPresetDel);
+            roi.Controls.Add(presetRow);
             roi.Controls.Add(Row("幅", numW));
             roi.Controls.Add(Row("高さ", numH));
+            roi.Controls.Add(Row("", checkRoiCentered));
+            roi.Controls.Add(Row("x", numX));
+            roi.Controls.Add(Row("y", numY));
             rowBin = Row("bin", numBin);
             roi.Controls.Add(rowBin);
             comboBits.Items.AddRange(new object[] { "8 bit", "16 bit" });
@@ -1006,18 +1162,9 @@ namespace SynScanControl
             rowBits = Row("ビット深度", comboBits);
             roi.Controls.Add(rowBits);
             var roiButtons = new FlowLayoutPanel { Width = W - 12, AutoSize = true, WrapContents = true };
-            roiButtons.Controls.AddRange(new Control[] { buttonRoi, buttonRoiFull, checkSelectRoi, checkAim, buttonAimCenter });
+            roiButtons.Controls.AddRange(new Control[] { buttonRoi, buttonRoiFull, buttonRoiAuto, checkSelectRoi, checkAim, buttonAimCenter });
             roi.Controls.Add(roiButtons);
             col.Controls.Add(Section("ROI（切り出し）", roi, W, true));
-
-            // ストレッチ（ガイドだけ。表示だけで、検出・録画は生のデータ）
-            var stretch = DisplayStretch.For(role);
-            if (stretch != null)
-            {
-                var hsc = new HistogramStretchControl(stretch) { Width = W - 12 };
-                hsc.UserChanged += () => session.SaveStretch();
-                col.Controls.Add(Section("ヒストグラムストレッチ（表示のみ）", hsc, W, true));
-            }
 
             side.Controls.Add(col);
             return side;

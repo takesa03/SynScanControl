@@ -17,6 +17,31 @@ namespace SynScanControl
         }
     }
 
+    /// <summary>
+    /// 状態の表示を落ち着かせる。新しい値が holdSec 続いたときだけ表示を切り替える（1 フレームごとの OK / 見失いの往復で文字がちらつかないように）。
+    /// </summary>
+    public sealed class StableValue<T>
+    {
+        private readonly double holdSec;
+        private readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        private bool hasShown;
+        private T shown, pending;
+        private double pendingSince;
+
+        public StableValue(double holdSec) { this.holdSec = holdSec; }
+
+        public T Update(T v)
+        {
+            double now = clock.Elapsed.TotalSeconds;
+            var eq = System.Collections.Generic.EqualityComparer<T>.Default;
+            if (!hasShown) { hasShown = true; shown = pending = v; pendingSince = now; return shown; }
+            if (eq.Equals(v, shown)) { pending = v; pendingSince = now; return shown; }
+            if (!eq.Equals(v, pending)) { pending = v; pendingSince = now; }
+            if (now - pendingSince >= holdSec) shown = v;
+            return shown;
+        }
+    }
+
     public static class DarkTheme
     {
         public static readonly Color Back = Color.FromArgb(30, 30, 30);
@@ -153,6 +178,7 @@ namespace SynScanControl
                     // 読み取り専用（SetEnabled で無効扱い）のときはホイールで値を変えない
                     nu.MouseWheel += (s, e) => { var he = e as HandledMouseEventArgs; if (he != null && nu.ReadOnly) he.Handled = true; };
                     if (!nu.Enabled) SetEnabled(nu, false);
+                    SelectAllOnFocus(nu);
                     foreach (Control ch in nu.Controls)
                         if (ch.GetType().Name == "UpDownButtons") DarkArrowPainter.Attach(ch, false);
                 }
@@ -182,6 +208,34 @@ namespace SynScanControl
             }
             else c.BackColor = Back;
             foreach (Control ch in c.Controls) ApplyTree(ch);
+        }
+
+        /// <summary>
+        /// フォーカスが来たら文字を全選択する（Tab でもクリックでも）。そのまま数字を打てば置き換わる。
+        /// クリックは MouseDown でカーソルが置かれて選択が消えるので、入った直後の最初のクリックだけ選び直す。
+        /// </summary>
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NumericUpDown, object> selectAllAttached =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<NumericUpDown, object>();
+
+        public static void SelectAllOnFocus(NumericUpDown nu)
+        {
+            object dummy;
+            if (selectAllAttached.TryGetValue(nu, out dummy)) return;
+            selectAllAttached.Add(nu, null);
+            bool justEntered = false;
+            Action selectAll = () => { if (!nu.ReadOnly) nu.Select(0, nu.Text.Length); };
+            nu.Enter += (s, e) =>
+            {
+                justEntered = true;
+                if (nu.IsHandleCreated) nu.BeginInvoke(selectAll);
+            };
+            nu.MouseUp += (s, e) =>
+            {
+                if (!justEntered) return;
+                justEntered = false;
+                selectAll();
+            };
+            nu.Leave += (s, e) => justEntered = false;
         }
     }
 }

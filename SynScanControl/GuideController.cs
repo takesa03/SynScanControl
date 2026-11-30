@@ -163,8 +163,14 @@ namespace SynScanControl
         [Category("2 精密（メイン）"), DisplayName("異常とみなす誤差 [px]")] public double MainMaxErrorPx { get; set; } = 1500;
 
         // モード切替（FR-G1、FR-G7）
-        [Category("3 モード切替"), DisplayName("精密へ移る連続検出数"), Description("メインで状態 OK がこのフレーム数続いたら精密へ。")]
-        public int FineEnterFrames { get; set; } = 5;
+        [Category("3 モード切替"), DisplayName("精密へ移る連続検出数"), Description("メインで状態 OK がこのフレーム数続いたら精密へ。小さいほど早く切り替わる（2〜3 がおすすめ）。")]
+        public int FineEnterFrames { get; set; } = 2;
+        [Category("3 モード切替"), DisplayName("メインに入った後の角速度の上限 [deg/s]"),
+         Description("捕捉中でも、メインで目標が見え始めたらこの速さまで落とす（行き過ぎてメインの画角から出ないように）。0 で使わない。")]
+        public double ApproachMaxRate { get; set; } = 0.06;
+        [Category("3 モード切替"), DisplayName("ガイドの照準をメインの中心に自動で合わせる"),
+         Description("精密でメインの中心に合っているとき、ガイドでの目標の位置をガイドの照準点にする。ガイドの照準点がメインの中心とずれていると、捕捉でメインの画角の外に止まってしまうため。")]
+        public bool AutoGuideAim { get; set; } = true;
         [Category("3 モード切替"), DisplayName("捕捉へ戻るまでの時間 [s]"), Description("メインでこの時間見失ったら捕捉へ戻る。")]
         public double FineExitSec { get; set; } = 0.5;
         [Category("3 モード切替"), DisplayName("見失い時の惰行 [s]"), Description("この時間は積分分の角速度だけで動かし続け、過ぎたら rate 0 で待つ。")]
@@ -546,6 +552,7 @@ namespace SynScanControl
             }
 
             if (why != null) SetMode(cur, why);
+            if (p.AutoGuideAim) LearnGuideAim(gOk, mOk, g.D.frameNo, gex, gey, mex, mey, Math.Max(50, p.MainMaxErrorPx / 4));
 
             // ---- 指令
             double periodMs = isFine ? p.MainPeriodMs : p.GuidePeriodMs;
@@ -596,6 +603,9 @@ namespace SynScanControl
             double kp = isFine ? p.MainKp : p.GuideKp, ki = isFine ? p.MainKi : p.GuideKi;
             double dead = isFine ? p.MainDeadbandPx : p.GuideDeadbandPx;
             double maxRate = isFine ? p.MainMaxRate : p.GuideMaxRate;
+            // 捕捉中でもメインに見え始めたら減速する（精密へ切り替わる前に画角を通り過ぎないように）
+            bool approach = !isFine && mOk && p.ApproachMaxRate > 0 && p.ApproachMaxRate < maxRate;
+            if (approach) maxRate = p.ApproachMaxRate;
             double dt = double.IsNaN(lastUpdateSec) ? periodMs / 1000.0 : Math.Min(now - lastUpdateSec, 3 * periodMs / 1000.0);
             lastUpdateSec = now;
 
@@ -618,7 +628,99 @@ namespace SynScanControl
                 status.AltDeg = altDeg; status.Col0Scale = col0;
                 status.Updates = ++updates;
             }
-            Send(m, c0r, c1r, now, isFine ? "fine" : "acquire", g, mn, gex, gey, mex, mey, a0, a1, col0);
+            Send(m, c0r, c1r, now, isFine ? "fine" : approach ? "approach" : "acquire", g, mn, gex, gey, mex, mey, a0, a1, col0);
+        }
+
+        // ---------------------------------------------------------------- ガイドの照準の自動合わせ
+
+        // 精密でメインの中心に合っている間の、ガイドでの誤差（目標の位置 - 照準点、全画面 px）の合計
+        private double aimSumX, aimSumY;
+        private int aimN;
+        private long aimLastFrame = -1;
+        private double aimShiftX, aimShiftY;   // sync
+        private bool aimShiftPending;          // sync
+        private const int AimSamples = 15;
+
+        /// <summary>
+        /// ガイドとメインの両方で目標が見えている間（捕捉でも精密でも）、「メインの中心がガイドのどこに来るか」を求めて平均し、
+        /// ガイドの照準点からずれていれば、そのずれを「照準点を動かす量」として渡す（UI スレッドが TakeGuideAimShift で受け取る）。
+        /// メインの中心 = ガイドでの位置 − (メインの誤差をガイドの画素に直したもの)。メインの誤差が大きいほど校正の誤差が効くので、
+        /// tolPx（メインの画素）以内のときだけ使う。
+        /// </summary>
+        private void LearnGuideAim(bool gOk, bool mOk, long guideFrame, double gex, double gey, double mex, double mey, double tolPx)
+        {
+            double dx, dy;
+            if (!gOk || !mOk || Math.Sqrt(mex * mex + mey * mey) > tolPx || !MainCenterOffsetInGuide(gex, gey, mex, mey, out dx, out dy))
+            { aimN = 0; aimSumX = aimSumY = 0; return; }
+            if (guideFrame == aimLastFrame) return; // ガイドの新しいフレームごとに 1 回
+            aimLastFrame = guideFrame;
+            aimSumX += dx; aimSumY += dy; aimN++;
+            if (aimN < AimSamples) return;
+            dx = aimSumX / aimN; dy = aimSumY / aimN;
+            aimN = 0; aimSumX = aimSumY = 0;
+            QueueGuideAimShift(dx, dy);
+        }
+
+        private void QueueGuideAimShift(double dx, double dy)
+        {
+            if (Math.Sqrt(dx * dx + dy * dy) < 1.0) return; // 1 px 未満は動かさない
+            lock (sync) { aimShiftX = dx; aimShiftY = dy; aimShiftPending = true; }
+            Log("guide_aim", string.Format(CultureInfo.InvariantCulture, "ガイドの照準を {0:+0.0;-0.0}, {1:+0.0;-0.0} px 動かす", dx, dy));
+        }
+
+        /// <summary>
+        /// ガイドの照準点から見た、メインの中心の位置（ガイドの全画面 px）。ガイドの誤差 (gex, gey) とメインの誤差 (mex, mey) は
+        /// 同じ目標の「位置 − 目標点」。メインの誤差を架台の角度に直し、それをガイドの画素に直して引く。
+        /// </summary>
+        private bool MainCenterOffsetInGuide(double gex, double gey, double mex, double mey, out double dx, out double dy)
+        {
+            dx = dy = 0;
+            var cg = calGuide; var cm = calMain;
+            if (cg == null || cm == null || !cg.Valid || !cm.Valid) return false;
+            double colM = AltCol0(cm), colG = AltCol0(cg);
+            double a0, a1;
+            if (!cm.ToAngles(mex, mey, colM, out a0, out a1)) return false;
+            // ガイドの画素 = J（軸 0 の列は高度補正）× 角度
+            double px = cg.J00 * colG * a0 + cg.J01 * a1;
+            double py = cg.J10 * colG * a0 + cg.J11 * a1;
+            dx = gex - px; dy = gey - py;
+            return true;
+        }
+
+        /// <summary>高度補正の倍率（軸 0 の列に掛ける）。Step と同じ計算。</summary>
+        private double AltCol0(Calibration cal)
+        {
+            var p = Params;
+            if (!p.AltAzMount || double.IsNaN(altDeg) || double.IsNaN(cal.AltDeg)) return 1;
+            double c = Math.Max(p.MinCosAlt, Math.Cos(altDeg * Math.PI / 180));
+            double c0 = Math.Max(p.MinCosAlt, Math.Cos(cal.AltDeg * Math.PI / 180));
+            return c / c0;
+        }
+
+        /// <summary>メインの校正が終わったとき: 両方で目標が見えていれば、すぐにガイドの照準点をメインの中心に合わせる。</summary>
+        private void LearnGuideAimAfterCalibration()
+        {
+            if (!Params.AutoGuideAim) return;
+            Sample g, mn;
+            lock (sync) { g = guide; mn = main; }
+            double gex, gey, mex, mey, dx, dy;
+            var p = Params;
+            if (!Usable(g, calGuide, p.GuideMaxErrorPx, p.StaleMs, out gex, out gey)) return;
+            if (!Usable(mn, calMain, p.MainMaxErrorPx, p.StaleMs, out mex, out mey)) return;
+            if (!MainCenterOffsetInGuide(gex, gey, mex, mey, out dx, out dy)) return;
+            QueueGuideAimShift(dx, dy);
+        }
+
+        /// <summary>ガイドの照準点を動かす量（全画面 px）があれば取り出す（UI スレッド）。</summary>
+        public bool TakeGuideAimShift(out double dx, out double dy)
+        {
+            lock (sync)
+            {
+                dx = aimShiftX; dy = aimShiftY;
+                bool r = aimShiftPending;
+                aimShiftPending = false;
+                return r;
+            }
         }
 
         private void SetMode(AcMode m, string why)
@@ -712,6 +814,7 @@ namespace SynScanControl
                 Progress(name + " 校正完了: " + c.Describe() + warn);
                 Log("cal", name + " done " + c.ToText());
                 Notify(name + "の校正が終わりました。\r\n" + c.Describe() + warn);
+                if (role == VideoRole.Main) LearnGuideAimAfterCalibration();
             }
             catch (Exception ex)
             {

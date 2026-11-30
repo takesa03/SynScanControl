@@ -329,8 +329,8 @@ namespace SynScanControl
             viewGuide = new PreviewView(VideoRole.Guide, AimBr);
             AddCell(videoGrid, new Border { Child = viewGuide, BorderBrush = BorderBr, BorderThickness = new Thickness(1) }, 1, 0);
             infoGuide = Text("", null, 12);
-            infoGuide.TextWrapping = TextWrapping.Wrap;
-            infoGuide.TextTrimming = TextTrimming.None;
+            infoGuide.TextWrapping = TextWrapping.NoWrap; // 1 行に収める（2 行に折り返すと高さが変わって映像が跳ねる）
+            infoGuide.TextTrimming = TextTrimming.CharacterEllipsis;
             infoGuide.Margin = new Thickness(0, 2, 0, 6);
             AddCell(videoGrid, infoGuide, 2, 0);
 
@@ -346,8 +346,8 @@ namespace SynScanControl
             borderMain = new Border { Child = viewMain, BorderBrush = BorderBr, BorderThickness = new Thickness(1) };
             AddCell(videoGrid, borderMain, 1, 2);
             infoMain = Text("", null, 12);
-            infoMain.TextWrapping = TextWrapping.Wrap;
-            infoMain.TextTrimming = TextTrimming.None;
+            infoMain.TextWrapping = TextWrapping.NoWrap;
+            infoMain.TextTrimming = TextTrimming.CharacterEllipsis;
             infoMain.Margin = new Thickness(0, 2, 0, 6);
             AddCell(videoGrid, infoMain, 2, 2);
             viewGuide.AspectChanged += UpdateVideoColumns;
@@ -678,9 +678,9 @@ namespace SynScanControl
             else SetText(textCmd, conn ? "Esc で OFF" : "");
 
             // プレビューの下の行
-            SetText(infoGuide, VideoLine(guide, st.GuideDet, st.GuideRawHas, st.GuideRawEx, st.GuideRawEy, auto && st.GuideOk, shownFpsGuide, srcFpsGuide, true, ""));
-            SetText(infoMain, VideoLine(main, st.MainDet, st.MainRawHas, st.MainRawEx, st.MainRawEy, auto && st.MainOk, shownFpsMain, srcFpsMain, mainShown,
-                st.MainOkRun > 0 ? "  連続 OK " + st.MainOkRun : ""));
+            string gDet = guideDetHold.Update(st.GuideDet), mDet = mainDetHold.Update(st.MainDet);
+            SetText(infoGuide, VideoLine(guide, gDet, st.GuideRawHas && gDet == st.GuideDet, st.GuideRawEx, st.GuideRawEy, auto && st.GuideOk, srcFpsGuide));
+            SetText(infoMain, VideoLine(main, mDet, st.MainRawHas && mDet == st.MainDet, st.MainRawEx, st.MainRawEy, auto && st.MainOk, srcFpsMain));
 
             // 誤差のグラフ（U4）：1 tick に 1 点。無い値は NaN
             double deadPx = double.NaN;
@@ -713,16 +713,17 @@ namespace SynScanControl
             catch (Exception) { return 0; }
         }
 
-        private static string VideoLine(VideoSession vs, string det, bool hasErr, double ex, double ey, bool used,
-            double shownFps, double srcFps, bool shown, string extra)
+        // プレビューの下の 1 行。状態の語（検出・見失いなど）は 0.6 秒続いたときだけ切り替える（ちらつき防止）
+        private readonly StableValue<string> guideDetHold = new StableValue<string>(0.6);
+        private readonly StableValue<string> mainDetHold = new StableValue<string>(0.6);
+
+        /// <summary>プレビューの下の 1 行: 状態、誤差、取得 fps だけ（細かい数値はセットアップの画面で見る）。</summary>
+        private static string VideoLine(VideoSession vs, string det, bool hasErr, double ex, double ey, bool used, double srcFps)
         {
-            if (!vs.IsOpen) return "（映像なし）";
-            if (!vs.DetectOn) return string.Format(CultureInfo.InvariantCulture, "検出 OFF   取得 {0:0.0} fps", srcFps);
-            string err = hasErr ? string.Format(CultureInfo.InvariantCulture, "誤差 ({0:+0.0;-0.0}, {1:+0.0;-0.0}) px", ex, ey) : "誤差 -";
-            string fps = shown
-                ? string.Format(CultureInfo.InvariantCulture, "   表示 {0:0} / 取得 {1:0.0} fps", shownFps, srcFps)
-                : string.Format(CultureInfo.InvariantCulture, "   取得 {0:0.0} fps", srcFps);
-            return (det ?? "-") + "   " + err + (used ? "   補正に使用" : "") + extra + fps;
+            if (!vs.IsOpen) return "映像なし";
+            if (!vs.DetectOn) return string.Format(CultureInfo.InvariantCulture, "検出 OFF   {0:0} fps", srcFps);
+            string err = hasErr ? string.Format(CultureInfo.InvariantCulture, "({0,6:+0.0;-0.0}, {1,6:+0.0;-0.0}) px", ex, ey) : "";
+            return string.Format(CultureInfo.InvariantCulture, "{0}{1}  {2}   {3:0} fps", det ?? "-", used ? "（補正中）" : "", err, srcFps);
         }
 
         private static void SetVideoDot(Ellipse dot, TextBlock text, VideoSession vs)

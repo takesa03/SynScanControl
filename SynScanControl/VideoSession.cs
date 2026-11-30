@@ -6,6 +6,7 @@
 // 公開メソッドは UI スレッドから呼ぶこと（TryGetTarget と TrySimSetObject は除く）。失敗は例外で返す。
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -249,6 +250,122 @@ namespace SynScanControl
             RaiseChanged();
         }
 
+        /// <summary>
+        /// 幅と高さ（ビニング後）を指定し、中心を保ったまま ROI を変える。中心は照準点（あれば）、無ければ今の ROI の中心。
+        /// センサーからはみ出すときは中に収まるように寄せる（そのときだけ中心がずれる）。w/h が 0 なら全画面。
+        /// </summary>
+        public void ApplyRoiCentered(int w, int h, int bin, bool save = true)
+        {
+            if (Camera == null) return;
+            if (bin < 1) bin = 1;
+            var caps = Camera.Caps;
+            int fullW = caps.maxWidth / bin, fullH = caps.maxHeight / bin;
+            if (w <= 0 || h <= 0 || w > fullW || h > fullH) { w = Math.Min(w <= 0 ? fullW : w, fullW); h = Math.Min(h <= 0 ? fullH : h, fullH); }
+            double cx, cy; // 全画面座標（ビニング前）
+            RoiCenter(out cx, out cy);
+            int x = (int)Math.Round(cx / bin - w / 2.0), y = (int)Math.Round(cy / bin - h / 2.0);
+            x = Math.Max(0, Math.Min(fullW - w, x));
+            y = Math.Max(0, Math.Min(fullH - h, y));
+            ApplyRoi(x, y, w, h, bin, save);
+        }
+
+        /// <summary>
+        /// ウィンドウの取り込み（SharpCap）で、カメラの画像が写っている範囲を探して ROI にする（メインの「範囲を自動判定」）。
+        /// SharpCap の枠・ボタン・余白は色が平らで、カメラの画像は雑音で必ず細かく揺らぐ。隣の画素と値が違う画素
+        /// （ざらつき）が多い行と列の、いちばん長い連続区間を画像の範囲とする（列 → 行 → 列 と絞り込む）。
+        /// 見つからなければ ROI を元に戻して false。
+        /// </summary>
+        public bool AutoDetectImageArea(out string message)
+        {
+            message = null;
+            if (Camera == null) { message = "映像源が開いていません。"; return false; }
+            if (!IsStreaming) Start();
+            int ox = RoiX, oy = RoiY, ow = RoiW, oh = RoiH, ob = Bin;
+            ApplyRoi(0, 0, 0, 0, 1, false);
+            var caps = Camera.RefreshCaps();
+            byte[] buf = null;
+            GcFrameInfo f = new GcFrameInfo();
+            bool got = false;
+            var sw = Stopwatch.StartNew();
+            // ROI を変えた直後は古い大きさのフレームが残っているので、全体の大きさのものが来るまで待つ
+            while (sw.ElapsedMilliseconds < 3000)
+            {
+                if (Camera.GetFrame(ref buf, out f, f.frameNo, 500) && f.width == caps.maxWidth && f.height == caps.maxHeight) { got = true; break; }
+            }
+            if (!got || f.channels != 1 || f.bpp != 8)
+            {
+                ApplyRoi(ox, oy, ow, oh, ob, false);
+                message = got ? "この映像の形式には対応していません。" : "映像が届きません（SharpCap が最小化されていないか確認してください）。";
+                return false;
+            }
+            int w = f.width, h = f.height;
+            // ざらつき: 右・下の画素と値が違う
+            var rough = new bool[w * h];
+            for (int y = 0; y < h - 1; y++)
+                for (int x = 0; x < w - 1; x++)
+                {
+                    int i = y * w + x;
+                    rough[i] = buf[i] != buf[i + 1] || buf[i] != buf[i + w];
+                }
+            int x0 = 0, x1 = w, y0 = 0, y1 = h;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var cols = new double[w];
+                for (int x = 0; x < w; x++) { int c = 0; for (int y = y0; y < y1; y++) if (rough[y * w + x]) c++; cols[x] = (double)c / Math.Max(1, y1 - y0); }
+                LongestRun(cols, 0.6, out x0, out x1);
+                var rows = new double[h];
+                for (int y = 0; y < h; y++) { int c = 0; for (int x = x0; x < x1; x++) if (rough[y * w + x]) c++; rows[y] = (double)c / Math.Max(1, x1 - x0); }
+                LongestRun(rows, 0.6, out y0, out y1);
+            }
+            int rw = x1 - x0, rh = y1 - y0;
+            if (rw < w / 8 || rh < h / 8)
+            {
+                ApplyRoi(ox, oy, ow, oh, ob, false);
+                message = "カメラの画像の範囲を見つけられませんでした。SharpCap で画像が表示されているか確認し、「領域をドラッグで選ぶ」で指定してください。";
+                return false;
+            }
+            // 端の 1 画素は境界の線のことがあるので内側に寄せる
+            x0 += 2; y0 += 2; rw -= 4; rh -= 4;
+            ApplyRoi(x0, y0, rw, rh, 1);
+            message = string.Format("範囲 x {0}、y {1}、{2}x{3} を取り込みます（ウィンドウ {4}x{5}）。ずれていれば数値か「領域をドラッグで選ぶ」で直してください。",
+                RoiX, RoiY, RoiW, RoiH, w, h);
+            return true;
+        }
+
+        /// <summary>v[i] ≥ th が続くいちばん長い区間 [start, end)。短い途切れ（3 画素まで、文字や照準線）は続いているとみなす。</summary>
+        private static void LongestRun(double[] v, double th, out int start, out int end)
+        {
+            start = end = 0;
+            int s = -1, gap = 0, lastOk = -1;
+            for (int i = 0; i <= v.Length; i++)
+            {
+                bool ok = i < v.Length && v[i] >= th;
+                if (ok)
+                {
+                    if (s < 0) s = i;
+                    gap = 0; lastOk = i;
+                }
+                else if (s >= 0)
+                {
+                    gap++;
+                    if (gap > 3 || i == v.Length)
+                    {
+                        if (lastOk + 1 - s > end - start) { start = s; end = lastOk + 1; }
+                        s = -1; gap = 0;
+                    }
+                }
+            }
+        }
+
+        /// <summary>中央基準で ROI を変えるときの中心（全画面座標）。照準点、無ければ今の ROI の中心、それも無ければセンサーの中心。</summary>
+        public void RoiCenter(out double cx, out double cy)
+        {
+            if (settings.HasAim) { cx = settings.AimX; cy = settings.AimY; return; }
+            if (RoiW > 0 && RoiH > 0) { cx = (RoiX + RoiW / 2.0) * Bin; cy = (RoiY + RoiH / 2.0) * Bin; return; }
+            var caps = Camera.Caps;
+            cx = caps.maxWidth / 2.0; cy = caps.maxHeight / 2.0;
+        }
+
         private void RefreshRoi()
         {
             int x, y, w, h, b;
@@ -363,6 +480,84 @@ namespace SynScanControl
             Save();
             ApplyDetect();
             RaiseChanged();
+        }
+
+        /// <summary>
+        /// いま映っている映像から検出の設定を決める（「自動調整」）。いちばん明るい像（準備中は近くの恒星、本番は ISS）を
+        /// ゆるい条件で探し、その明るさと大きさから閾値・面積を決める。像が見つからなければ message に理由を入れて false。
+        /// 追跡の項目（移動量など）は current のまま。
+        /// </summary>
+        public bool SuggestDetectParams(GcDetectParams current, out GcDetectParams result, out string message)
+        {
+            result = current;
+            message = null;
+            if (Camera == null) { message = "映像源が開いていません。"; return false; }
+            if (!IsStreaming) { message = "取得を開始してから押してください。"; return false; }
+            byte[] buf = null;
+            GcFrameInfo f;
+            if (!Camera.GetFrame(ref buf, out f, 0, 1500)) { message = "映像が届きません。"; return false; }
+            if (f.channels != 1 || (f.bpp != 8 && f.bpp != 16)) { message = "この映像の形式（カラーなど）には対応していません。"; return false; }
+
+            int n = f.width * f.height;
+            var img = new byte[n];
+            int shift = 0;
+            if (f.bpp == 16)
+            {
+                // 検出中なら DLL が使っているシフト量に合わせる（閾値が同じ明るさの尺度になる）
+                GcDetection last;
+                if (settings.DetectOn && Camera.GetDetection(out last, 0, 0) && last.detShift > 0) shift = last.detShift;
+                else shift = ChooseShift16(buf, n);
+                for (int i = 0; i < n; i++)
+                {
+                    int v = (buf[2 * i] | (buf[2 * i + 1] << 8)) >> shift;
+                    img[i] = (byte)(v > 255 ? 255 : v);
+                }
+            }
+            else Buffer.BlockCopy(buf, 0, img, 0, n);
+
+            // ゆるい条件で、いちばん明るい像を探す
+            var probe = current;
+            probe.minContrast = 3; probe.sigma = 4; probe.minPeak = 0; probe.minArea = 1; probe.maxArea = 0;
+            probe.minConfidence = 0; probe.confirmFrames = 1; probe.edgeMargin = 0;
+            var d = GuideCamera.DetectImage(probe, img, f.width, f.height, f.width);
+            if (d.Status == GcDetStatus.None || d.area <= 0)
+            {
+                message = string.Format("像が見つかりません（背景 {0:0}、ノイズ {1:0.0}）。恒星を視野に入れ、露出かゲインを上げてください。", d.background, d.noise);
+                return false;
+            }
+            double contrast = d.peak - d.background;
+            if (contrast < 6 * Math.Max(1, d.noise))
+            {
+                message = string.Format("見つかった像が暗すぎます（コントラスト {0:0}、ノイズ {1:0.0}）。露出かゲインを上げてください。", contrast, d.noise);
+                return false;
+            }
+            var r = current;
+            // 閾値: 見えている像のコントラストの 3 割（雑音の 4 倍は下回らない）。本番の ISS はこれより明るいので必ず越える
+            r.minContrast = (int)Math.Round(Math.Max(4 * d.noise, Math.Min(120, contrast * 0.3)));
+            if (r.minContrast < 3) r.minContrast = 3;
+            r.sigma = 5;
+            // 最大輝度の下限: 今の像の芯の半分。ホットピクセルや淡い星は落とす
+            r.minPeak = (int)Math.Round(Math.Min(250, d.background + contrast * 0.5));
+            // 面積: 今の像の 1/4 以上（小さな雑音を捨てる）、上限は十分大きく（ISS は恒星より大きく写る）
+            r.minArea = Math.Max(1, d.area / 4);
+            if (r.mode == (int)GcDetectMode.Point) r.maxArea = Math.Max(2000, d.area * 50);
+            r.minConfidence = Math.Min(current.minConfidence > 0 ? current.minConfidence : 0.5, 0.5);
+            result = r;
+            message = string.Format("像: 明るさ {0}（背景 {1:0}、ノイズ {2:0.0}）、面積 {3} 画素{4}。",
+                d.peak, d.background, d.noise, d.area, shift > 0 ? string.Format("、16bit→8bit シフト {0}", shift) : "");
+            return true;
+        }
+
+        /// <summary>16bit の映像を 8bit にするシフト量（DLL と同じ考え方: 明るい 5 画素が 8bit の上の方に来るように。下限 4）。</summary>
+        private static int ChooseShift16(byte[] buf, int n)
+        {
+            var hist = new int[65536 >> 4];
+            for (int i = 0; i < n; i++) hist[(buf[2 * i] | (buf[2 * i + 1] << 8)) >> 4]++;
+            int acc = 0, level = 0;
+            for (int v = hist.Length - 1; v >= 0; v--) { acc += hist[v]; if (acc >= 5) { level = (v << 4) | 15; break; } }
+            int sh = 4;
+            while (sh < 8 && (level >> sh) > 255) sh++;
+            return sh;
         }
 
         /// <summary>ISS 検出の ON/OFF（映像源ごとに保存）。</summary>

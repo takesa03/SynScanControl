@@ -85,32 +85,66 @@ namespace SynScanControl
         private readonly DetectParamsView view;
         private readonly GcDetectParams defaults;
         private readonly PropertyGrid grid = new PropertyGrid { Dock = DockStyle.Fill, ToolbarVisible = false, PropertySort = PropertySort.Categorized };
+        private readonly Label labelAuto = new Label { AutoSize = false, Dock = DockStyle.Fill, Padding = new Padding(4, 6, 4, 0) };
 
         public GcDetectParams Result { get { return view.Params; } }
 
-        public DetectSettingsDialog(string roleName, GcDetectParams current, GcDetectParams defaults)
+        /// <summary>suggest があれば「自動調整」を使える（いま映っている像から閾値と面積を決める）。</summary>
+        public DetectSettingsDialog(string roleName, GcDetectParams current, GcDetectParams defaults, DetectSuggester suggest = null)
         {
             this.defaults = defaults;
             view = new DetectParamsView(current);
             Text = roleName + "映像の検出設定（" + (current.mode == (int)GcDetectMode.Extended ? "広がった像" : "点状の像") + "）";
-            ClientSize = new Size(520, 560);
+            Font = new Font("Yu Gothic UI", 10.5f);
+            AutoScaleMode = AutoScaleMode.Font;
+            ClientSize = new Size(640, 720);
+            MinimumSize = new Size(520, 480);
             StartPosition = FormStartPosition.CenterParent;
-            MinimizeBox = false; MaximizeBox = false;
+            MinimizeBox = false; MaximizeBox = true;
             grid.SelectedObject = view;
+            grid.HelpVisible = true;
 
-            var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Width = 80 };
-            var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, Width = 80 };
-            var reset = new Button { Text = "既定値に戻す", Width = 100 };
+            // 上: 自動調整（よく使う操作を先に）
+            var top = new TableLayoutPanel { Dock = DockStyle.Top, Height = 100, ColumnCount = 2, RowCount = 1, Padding = new Padding(8, 8, 8, 4) };
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var auto = new Button { Text = "自動調整", Dock = DockStyle.Fill, Font = new Font("Yu Gothic UI", 12f, FontStyle.Bold), Enabled = suggest != null };
+            labelAuto.Text = suggest != null
+                ? "目標（準備中は近くの恒星）を視野に入れて押すと、いま映っている像の明るさと大きさから設定を決めます。"
+                : "自動調整は、映像の取得中に使えます（取得を開始してから開き直してください）。";
+            top.Controls.Add(auto, 0, 0);
+            top.Controls.Add(labelAuto, 1, 0);
+            auto.Click += (s, e) =>
+            {
+                GcDetectParams r;
+                string msg;
+                bool done;
+                try { done = suggest(view.Params, out r, out msg); }
+                catch (Exception ex) { done = false; r = view.Params; msg = ex.Message; }
+                if (done) { view.Params = r; grid.Refresh(); labelAuto.ForeColor = DarkTheme.Fore; labelAuto.Text = "設定しました。" + msg + " OK で保存します。"; }
+                else { labelAuto.ForeColor = DarkTheme.Warn; labelAuto.Text = msg; }
+            };
+
+            var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Width = 100, Height = 32 };
+            var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, Width = 100, Height = 32 };
+            var reset = new Button { Text = "既定値に戻す", Width = 120, Height = 32 };
             reset.Click += (s, e) => { view.Params = this.defaults; grid.Refresh(); };
-            var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
+            var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(8) };
             bottom.Controls.AddRange(new Control[] { cancel, ok, reset });
+            var detail = new Label { Text = "詳細（通常は自動調整だけで足ります）", Dock = DockStyle.Top, Height = 28, Padding = new Padding(8, 6, 0, 0) };
             Controls.Add(grid);
+            Controls.Add(detail);
+            Controls.Add(top);
             Controls.Add(bottom);
             AcceptButton = ok;
             CancelButton = cancel;
             DarkTheme.Apply(this);
+            detail.ForeColor = DarkTheme.Dim;
         }
     }
+
+    /// <summary>「自動調整」の処理（VideoSession.SuggestDetectParams）。成功なら true と新しい設定。どちらでも説明を返す。</summary>
+    public delegate bool DetectSuggester(GcDetectParams current, out GcDetectParams result, out string message);
 
     /// <summary>PropertyGrid 用の表示（日本語の項目名と説明）。値は GcDetectParams にそのまま入れる。</summary>
     public class DetectParamsView

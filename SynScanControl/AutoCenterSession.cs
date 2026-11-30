@@ -194,6 +194,53 @@ namespace SynScanControl
 
         public void StopLog() { controller.StopLog(); }
 
+        // 自動補正の ON の間は、ボタンを押さなくてもログを残す（自動補正、ガイドとメインの検出）。
+        // 利用者が自分で始めたログはそのまま（止めない）。
+        private bool autoLogActive, autoLogCenter, autoLogGuide, autoLogMain;
+        private const int KeepLogFiles = 200;
+
+        private void UpdateAutoLog(bool on)
+        {
+            if (on == autoLogActive) return;
+            autoLogActive = on;
+            var guide = VideoSession.Get(VideoRole.Guide);
+            var main = VideoSession.Get(VideoRole.Main);
+            if (on)
+            {
+                try
+                {
+                    Directory.CreateDirectory(VideoSession.LogDir);
+                    PruneLogs();
+                    autoLogCenter = LogPath == null;
+                    if (autoLogCenter) StartLog();
+                    autoLogGuide = guide.IsOpen && guide.DetectLogPath == null;
+                    if (autoLogGuide) guide.StartDetectLog(Path.Combine(VideoSession.LogDir, guide.DefaultDetectLogName));
+                    autoLogMain = main.IsOpen && main.DetectLogPath == null;
+                    if (autoLogMain) main.StartDetectLog(Path.Combine(VideoSession.LogDir, main.DefaultDetectLogName));
+                }
+                catch (Exception ex) { LastMessage = "ログを開けません: " + ex.Message; }
+            }
+            else
+            {
+                if (autoLogCenter) StopLog();
+                if (autoLogGuide) guide.StopDetectLog();
+                if (autoLogMain) main.StopDetectLog();
+                autoLogCenter = autoLogGuide = autoLogMain = false;
+            }
+        }
+
+        /// <summary>ログのフォルダの CSV を新しい順に KeepLogFiles 個だけ残す。</summary>
+        private static void PruneLogs()
+        {
+            try
+            {
+                var files = new DirectoryInfo(VideoSession.LogDir).GetFiles("*.csv");
+                Array.Sort(files, (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+                for (int i = KeepLogFiles; i < files.Length; i++) { try { files[i].Delete(); } catch { } }
+            }
+            catch { }
+        }
+
         // ---------------------------------------------------------------- 定期処理
 
         /// <summary>
@@ -206,8 +253,26 @@ namespace SynScanControl
             newFault = st.Mode == AcMode.Fault && prevMode != AcMode.Fault ? (st.Reason ?? "") : null;
             prevMode = st.Mode;
             if (controller.GuideCalibration != savedGuide || controller.MainCalibration != savedMain) Save();
+            ApplyGuideAimShift();
+            UpdateAutoLog(controller.Enabled);
             controller.FlushLog();
             return st;
+        }
+
+        /// <summary>
+        /// 制御が「ガイドの照準点をメインの中心に合わせる」量を出していれば、ガイドの照準点を動かして保存する。
+        /// 照準点が無ければ（ガイドは照準点が無いと目標が無い）何もしない。
+        /// </summary>
+        private void ApplyGuideAimShift()
+        {
+            double dx, dy;
+            if (!controller.TakeGuideAimShift(out dx, out dy)) return;
+            var g = VideoSession.Get(VideoRole.Guide);
+            var s = g.Settings;
+            if (g.Camera == null || s == null || !s.HasAim) return;
+            g.SetAim(s.AimX + dx, s.AimY + dy);
+            LastMessage = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "ガイドの照準点をメインの中心に合わせました（{0:+0.0;-0.0}, {1:+0.0;-0.0} px）", dx, dy);
         }
 
         public static string ModeName(AcMode m)

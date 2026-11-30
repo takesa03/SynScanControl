@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -38,6 +39,8 @@ namespace SynScanControl
         /// <summary>ISS の検出（Phase 3）。DetectParams は "minArea=3;sigma=6" の形（GcDetectParams のフィールド名）。</summary>
         public bool DetectOn;
         public string DetectParams;
+        /// <summary>ROI の大きさのプリセット（ビニング後の幅と高さ）。利用者が「追加」で登録したもの。</summary>
+        public readonly List<Size> RoiPresets = new List<Size>();
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private static Dictionary<string, VideoSourceSettings> cache;
@@ -175,6 +178,16 @@ namespace SynScanControl
                 case "stretch": Stretch = v; break;
                 case "detect_on": DetectOn = I(v) != 0; break;
                 case "detect_params": DetectParams = v; break;
+                case "roi_presets":
+                    RoiPresets.Clear();
+                    foreach (var item in v.Split(';'))
+                    {
+                        var wh = item.Split('x');
+                        int pw, ph;
+                        if (wh.Length == 2 && int.TryParse(wh[0], NumberStyles.Integer, Inv, out pw) && int.TryParse(wh[1], NumberStyles.Integer, Inv, out ph) && pw > 0 && ph > 0)
+                            RoiPresets.Add(new Size(pw, ph));
+                    }
+                    break;
             }
         }
 
@@ -199,6 +212,8 @@ namespace SynScanControl
                 if (!string.IsNullOrEmpty(s.Stretch)) sb.AppendLine("stretch=" + s.Stretch);
                 if (s.DetectOn) sb.AppendLine("detect_on=1");
                 if (!string.IsNullOrEmpty(s.DetectParams)) sb.AppendLine("detect_params=" + s.DetectParams);
+                if (s.RoiPresets.Count > 0)
+                    sb.AppendLine("roi_presets=" + string.Join(";", s.RoiPresets.ConvertAll(z => string.Format(Inv, "{0}x{1}", z.Width, z.Height))));
                 sb.AppendLine();
             }
             foreach (var kv in recent)

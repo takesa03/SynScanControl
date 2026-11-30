@@ -567,15 +567,42 @@ private:
 		if (detector_.Params().mode == GC_DETECT_OFF) return false;
 		if ((info.bpp != 8 && info.bpp != 16) || info.channels != 1 || info.width <= 0 || info.height <= 0) return false;
 		const uint8_t* img = write_.data();
+		int usedShift = 0;
 		if (info.bpp == 16) {
-			// 検出は 8bit で行う（上位 8bit。8bit 出力と同じ明るさになり、閾値をそのまま使える）
+			// 検出は 8bit で行う。上位 8bit 固定だと、暗い対象（ストレッチして見る恒星など）が数カウントになって
+			// 閾値（minPeak など）を越えられない。そこで、明るい対象が 8bit の上の方に来るようにシフト量を選ぶ。
+			// 明るさの目安は「その値以上の画素が kBrightPixels 個ある値」（ホットピクセル 1 個では決まらない）。
+			// シフト量はヒステリシス付きで変え、フレームごとに明るさが跳ねないようにする。
 			size_t n = (size_t)info.width * info.height;
 			if (det8_.size() < n) det8_.resize(n);
-			const uint8_t* s = write_.data();
-			for (size_t i = 0; i < n; i++) det8_[i] = s[i * 2 + 1];
+			const uint16_t* s = reinterpret_cast<const uint16_t*>(write_.data());
+			unsigned hist[256] = {};
+			for (size_t i = 0; i < n; i++) hist[s[i] >> 8]++;
+			const unsigned kBrightPixels = 5;
+			unsigned acc = 0;
+			int top = 0;   // 上位 8bit で見た明るさの目安
+			for (int v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= kBrightPixels) { top = v; break; } }
+			int level;     // 16bit での明るさの目安（上位 8bit が小さいときは下の桁も見る）
+			if (top >= 1) level = (top << 8) | 0xFF;
+			else {
+				unsigned h2[256] = {};
+				for (size_t i = 0; i < n; i++) if (s[i] < 256) h2[s[i]]++;
+				acc = 0; level = 0;
+				for (int v = 255; v >= 0; v--) { acc += h2[v]; if (acc >= kBrightPixels) { level = v; break; } }
+			}
+			int sh = detShift_;
+			if ((level >> sh) > 255) { while (sh < 8 && (level >> sh) > 255) sh++; }
+			else if (sh > kMinDetShift && (level >> sh) < 64) { while (sh > kMinDetShift && (level >> (sh - 1)) <= 200) sh--; }
+			detShift_ = sh;
+			usedShift = sh;
+			for (size_t i = 0; i < n; i++) {
+				unsigned v = s[i] >> sh;
+				det8_[i] = (uint8_t)(v > 255 ? 255 : v);
+			}
 			img = det8_.data();
 		}
 		detector_.Process(img, info.width, info.height, info.width, det);
+		det.detShift = usedShift;
 		det.utcFileTime = info.utcFileTime;
 		det.qpcMs = info.qpcMs;
 		int bin = roi.bin < 1 ? 1 : roi.bin;
@@ -617,6 +644,10 @@ private:
 	bool detResetReq_ = false;
 	Roi curRoi_;
 	Detector detector_;
+	// 16bit を検出用の 8bit にするときの右シフト量（8 = 上位 8bit）。暗い対象では小さくして持ち上げる。
+	// 下限 4: 12bit のセンサーは上位に詰めて 16bit にするので、4 より小さくしても情報は増えず、雑音だけ増える
+	static const int kMinDetShift = 4;
+	int detShift_ = 8;
 	GcDetection detLatest_ = {};
 	bool detValid_ = false;
 };

@@ -231,7 +231,9 @@ namespace SynScanControl
         public double procMs;
         public int frameWidth, frameHeight;
         public int roiX, roiY, bin;
-        private int r0, r1, r2, r3;
+        /// <summary>16bit の映像を検出用の 8bit にした右シフト量（8bit の映像は 0）。</summary>
+        public int detShift;
+        private int r1, r2, r3;
 
         public GcDetStatus Status { get { return (GcDetStatus)status; } }
         public GcDetFlags Flags { get { return (GcDetFlags)flags; } }

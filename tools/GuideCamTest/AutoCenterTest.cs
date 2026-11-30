@@ -1,7 +1,7 @@
 // AutoCenterTest.cs
 // Phase 4 の閉ループ試験: 模擬カメラ SIM:0（ガイド）と SIM:1（メイン）を開き、模擬架台と GuideController をつないで
 // 校正 → 自動センタリングを画面なしで実行し、モードの推移とメイン中心からの誤差をまとめる。
-//   GuideCamTest autocenter --seconds 120 [--p k=v,...] [--sim k=v,...] [--csv path] [--guide-aim x,y]
+//   GuideCamTest autocenter --seconds 120 [--p k=v,...] [--sim k=v,...] [--csv path] [--guide-aim x,y] [--guide-misalign dx,dy]
 using System.Diagnostics;
 using System.Globalization;
 using SynScanControl;
@@ -13,7 +13,8 @@ internal static class AutoCenterTest
     private sealed class View : ISimView
     {
         public GuideCamera Cam;
-        public double Tx, Ty;
+        public double Tx, Ty;          // 模擬の像を描く基準（光学系の中心。メインの中心に合っている）
+        public double AimX, AimY;      // 補正の目標として渡す照準点（ずれていることがある）
         public bool TryGetTarget(out double tx, out double ty) { tx = Tx; ty = Ty; return true; }
         public bool TrySimSetObject(double x, double y, double sigma, double amplitude, int visible)
         {
@@ -27,7 +28,12 @@ internal static class AutoCenterTest
         double seconds = Program.D(opt, "--seconds", 120);
         var prm = ControllerParams.FromText(opt.TryGetValue("--p", out var pt) ? pt : "");
         var simP = PropertyTextLite.FromText(new SimMountParams(), opt.TryGetValue("--sim", out var st) ? st : "");
-        double gx = 900, gy = 500;
+        double gx = 900, gy = 500, misX = 0, misY = 0;
+        if (opt.TryGetValue("--guide-misalign", out var gm))
+        {
+            var a = gm.Split(',').Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+            misX = a[0]; misY = a[1];
+        }
         if (opt.TryGetValue("--guide-aim", out var ga))
         {
             var a = ga.Split(',').Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
@@ -36,8 +42,9 @@ internal static class AutoCenterTest
 
         using var guideCam = new GuideCamera("SIM:0");
         using var mainCam = new GuideCamera("SIM:1");
-        var guide = new View { Cam = guideCam, Tx = gx, Ty = gy };
-        var main = new View { Cam = mainCam, Tx = 960, Ty = 540 };
+        // --guide-misalign: ガイドの照準点がメインの中心（ガイド上）からずれている量 [px]（実機で照準点を目で合わせたときの誤差）
+        var guide = new View { Cam = guideCam, Tx = gx, Ty = gy, AimX = gx, AimY = gy };
+        var main = new View { Cam = mainCam, Tx = 960, Ty = 540, AimX = 960, AimY = 540 };
         foreach (var c in new[] { guideCam, mainCam })
         {
             c.SetControl(GcControl.ExposureUs, 33333); // 30 fps
@@ -63,7 +70,7 @@ internal static class AutoCenterTest
                     {
                         if (!cam.GetDetection(out var d, last, 200)) continue;
                         last = d.frameNo;
-                        DetectionBus.Publish(role, d, true, view.Tx, view.Ty);
+                        DetectionBus.Publish(role, d, true, view.AimX, view.AimY);
                     }
                     catch (ObjectDisposedException) { return; }
                 }
@@ -109,6 +116,9 @@ internal static class AutoCenterTest
         }
 
         // ---- 自動センタリング
+        // 照準点のずれは校正の後に入れる（実機では校正のときに手で目標をメインに入れるので、校正はずれの影響を受けない）
+        guide.AimX = gx + misX; guide.AimY = gy + misY;
+        if (misX != 0 || misY != 0) Console.WriteLine($"ガイドの照準点のずれ ({misX:+0;-0}, {misY:+0;-0}) px");
         ctl.Enable();
         double t0 = sim.ElapsedSec;
         Console.WriteLine($"[{t0,6:0.0}s] 自動センタリング ON");
@@ -132,6 +142,12 @@ internal static class AutoCenterTest
                 if (s.Mode == AcMode.Fine && double.IsNaN(firstFine)) firstFine = t;
             }
             if (s.Mode == AcMode.Fault) break;
+            // アプリと同じく、ガイドの照準点の自動合わせを反映する（AutoCenterSession.ApplyGuideAimShift）
+            if (ctl.TakeGuideAimShift(out double adx, out double ady))
+            {
+                guide.AimX += adx; guide.AimY += ady;
+                Console.WriteLine($"[{t,6:0.0}s] ガイドの照準点を ({adx:+0.0;-0.0}, {ady:+0.0;-0.0}) 動かす → ずれ ({guide.AimX - guide.Tx:+0.0;-0.0}, {guide.AimY - guide.Ty:+0.0;-0.0})");
+            }
             samples++;
             // 真の誤差（メイン画素）を模擬の状態から計算する（検出に頼らない）
             sim.GetState(out _, out double th0, out double th1, out double e0, out double e1);

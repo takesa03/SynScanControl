@@ -212,7 +212,8 @@ typedef struct GcDetection {
 	double procMs;         // 検出にかかった時間（NFR-5）
 	int frameWidth, frameHeight;
 	int roiX, roiY, bin;   // このフレームの ROI（ビニング後の座標）
-	int reserved[4];
+	int detShift;          // 16bit の映像を検出用の 8bit にした右シフト量（8bit の映像は 0）
+	int reserved[3];
 } GcDetection;
 
 #pragma pack(pop)

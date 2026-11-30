@@ -19,6 +19,7 @@
     <Compile Include="..\..\SynScanControl\GuideCameraDll.cs" Link="GuideCameraDll.cs" />
     <Compile Include="..\..\SynScanControl\GuideController.cs" Link="GuideController.cs" />
     <Compile Include="..\..\SynScanControl\MountCorrector.cs" Link="MountCorrector.cs" />
+    <Compile Include="..\..\SynScanControl\VideoSourceSettings.cs" Link="VideoSourceSettings.cs" />
   </ItemGroup>
 
 </Project>
